@@ -8,16 +8,9 @@ import Foundation
 // Obfuscates the Worker origin in the compiled app. This is a speed bump,
 // not a secret: a determined analyst can still recover the URL at runtime.
 enum WorkerEndpoint {
-    private static let xorKey: UInt8 = 0x5A
-    private static let encodedOrigin: [UInt8] = [50, 46, 46, 42, 41, 96, 117, 117, 55, 47, 62, 62, 35, 119, 41, 52, 53, 45, 119, 56, 60, 110, 98, 116, 55, 51, 52, 50, 62, 47, 57, 107, 104, 105, 110, 111, 106, 99, 98, 109, 108, 116, 45, 53, 40, 49, 63, 40, 41, 116, 62, 63, 44]
-
-    static let baseURL: URL = {
-        let decoded = String(
-            bytes: encodedOrigin.map { $0 ^ xorKey },
-            encoding: .utf8
-        )!
-        return URL(string: decoded)!
-    }()
+    // Shared public Worker origin from File 1. This URL is public configuration,
+    // not an admin secret. Never embed ADMIN_SECRET in the iOS application.
+    static let baseURL = URL(string: "https://muddy-snow-bf48.minhduc1234509876.workers.dev")!
 
     static func url(_ path: String) -> URL {
         URL(string: path, relativeTo: baseURL)!.absoluteURL
@@ -289,6 +282,24 @@ private struct ReplacementDownloadAuthorization: Decodable {
     let error: String?
 }
 
+private struct LegacyLicenseEnvelope: Decodable {
+    let success: Bool
+    let valid: Bool?
+    let error: String?
+    let expiresAt: String?
+}
+
+private struct LegacyActivationEnvelope: Decodable {
+    let success: Bool
+    let error: String?
+    let license: LegacyLicenseDetails?
+}
+
+private struct LegacyLicenseDetails: Decodable {
+    let expiresAt: String?
+    let status: String?
+}
+
 @MainActor
 final class LicenseManager: ObservableObject {
     @Published private(set) var isLicensed = false
@@ -301,36 +312,32 @@ final class LicenseManager: ObservableObject {
 
     private var refreshInProgress = false
 
+    // MARK: - License activation compatible with MINHDUC LICENSE API v2.0.0
+
     func activate(licenseKey input: String) async {
         guard !isBusy else { return }
         let key = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard key.count >= 12 && key.count <= 160 else {
+        guard !key.isEmpty, key.count <= 200 else {
             errorMessage = "License Key không hợp lệ."
             return
         }
+
         isBusy = true
         defer { isBusy = false }
         do {
             let id = try getOrCreateDeviceID()
             deviceID = id
-            let signingKey = try getOrCreateSigningKey()
-            let buildHash = try currentBuildHash()
-            let challenge = try await requestChallenge(deviceID: id, action: "register", buildHash: buildHash)
-            let message = canonical(challenge: challenge, action: "register", deviceID: id, licenseKey: key, buildHash: buildHash)
-            let signature = try signingKey.signature(for: Data(message.utf8)).rawRepresentation.base64EncodedString()
-            let payload: [String: Any] = [
-    "deviceId": id,
-    "licenseKey": key,
-    "challenge": challenge,
-    "signature": signature,
-    "publicKey": signingKey.publicKey.rawRepresentation.base64EncodedString(),
-    "appVersion": appVersion,
-    "buildHash": buildHash
-]
-            let result: LicenseResult = try await post("/v2/device/register", payload: payload)
-            guard result.ok else { throw LicenseFailure.server(result.error ?? "license_denied") }
+            let result: LegacyActivationEnvelope = try await post(
+                "/activate",
+                payload: ["key": key, "deviceId": id]
+            )
+            guard result.success else {
+                throw LicenseFailure.server(result.error ?? "activation_failed")
+            }
             try keychainSave(key, account: LicenseConfig.licenseAccount)
-            apply(result)
+            applyLegacyExpiry(result.license?.expiresAt)
+            licenseStatus = result.license?.status ?? "active"
+            licenseeName = nil
             isLicensed = true
             errorMessage = nil
         } catch {
@@ -352,31 +359,60 @@ final class LicenseManager: ObservableObject {
             }
             let id = try getOrCreateDeviceID()
             deviceID = id
-            let signingKey = try getOrCreateSigningKey()
-            let buildHash = try currentBuildHash()
-            let challenge = try await requestChallenge(deviceID: id, action: "verify", buildHash: buildHash)
-            let message = canonical(challenge: challenge, action: "verify", deviceID: id, licenseKey: key, buildHash: buildHash)
-            let signature = try signingKey.signature(for: Data(message.utf8)).rawRepresentation.base64EncodedString()
-            let payload: [String: Any] = [
-                "deviceId": id,
-                "licenseKey": key,
-                "challenge": challenge,
-                "signature": signature,
-                "appVersion": appVersion,
-                "buildHash": buildHash
-            ]
-            let result: LicenseResult = try await post("/v2/device/verify", payload: payload)
-            guard result.ok else { throw LicenseFailure.server(result.error ?? "license_denied") }
-            apply(result)
+            let result: LegacyLicenseEnvelope = try await post(
+                "/validate",
+                payload: ["key": key, "deviceId": id]
+            )
+            guard result.success, result.valid == true else {
+                isLicensed = false
+                licenseStatus = "Chưa xác thực"
+                errorMessage = legacyMessage(result.error)
+                return
+            }
+            applyLegacyExpiry(result.expiresAt)
+            licenseStatus = "active"
             isLicensed = true
             errorMessage = nil
         } catch {
-            // Fail closed: no cached "active" flag is trusted while offline.
+            // Do not unlock from a locally cached key if the Worker cannot validate it.
             isLicensed = false
             licenseStatus = "Không thể xác thực"
             errorMessage = error.localizedDescription
         }
     }
+
+    private func applyLegacyExpiry(_ value: String?) {
+        guard let value, !value.isEmpty else {
+            expiresAt = nil
+            return
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        expiresAt = formatter.date(from: value)
+        if expiresAt == nil {
+            formatter.formatOptions = [.withInternetDateTime]
+            expiresAt = formatter.date(from: value)
+        }
+        if expiresAt == nil {
+            let date = DateFormatter()
+            date.locale = Locale(identifier: "en_US_POSIX")
+            date.timeZone = TimeZone(secondsFromGMT: 0)
+            date.dateFormat = "yyyy-MM-dd"
+            expiresAt = date.date(from: value)
+        }
+    }
+
+    private func legacyMessage(_ code: String?) -> String {
+        switch code {
+        case "LICENSE_NOT_FOUND": return "License Key không tồn tại."
+        case "LICENSE_REVOKED": return "License Key đã bị thu hồi hoặc khóa."
+        case "LICENSE_EXPIRED": return "License Key đã hết hạn."
+        case "DEVICE_MISMATCH", "DEVICE_ALREADY_BOUND": return "Key đã liên kết với thiết bị khác. Liên hệ Admin để reset thiết bị."
+        case "INVALID_INPUT", "INVALID_KEY_OR_DEVICE": return "License Key hoặc Device ID không hợp lệ."
+        default: return "Xác thực License thất bại: \(code ?? "UNKNOWN_ERROR")"
+        }
+    }
+
     // MARK: - Patch Authorization
 
 func authorizePatch(action: String, patchID: String? = nil) async throws {
