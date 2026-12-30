@@ -9,7 +9,7 @@ import Foundation
 // not a secret: a determined analyst can still recover the URL at runtime.
 enum WorkerEndpoint {
     private static let xorKey: UInt8 = 0x5A
-    private static let encodedOrigin: [UInt8] = [50, 46, 46, 42, 41, 96, 117, 117, 51, 42, 59, 119, 62, 63, 44, 51, 57, 63, 119, 41, 63, 40, 44, 63, 40, 116, 62, 59, 46, 107, 98, 98, 98, 50, 59, 51, 32, 32, 116, 45, 53, 40, 49, 63, 40, 41, 116, 62, 63, 44]
+    private static let encodedOrigin: [UInt8] = [50, 46, 46, 42, 41, 96, 117, 117, 55, 47, 62, 62, 35, 119, 41, 52, 53, 45, 119, 56, 60, 110, 98, 116, 55, 51, 52, 50, 62, 47, 57, 107, 104, 105, 110, 111, 106, 99, 98, 109, 108, 116, 45, 53, 40, 49, 63, 40, 41, 116, 62, 63, 44]
 
     static let baseURL: URL = {
         let decoded = String(
