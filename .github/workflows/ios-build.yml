@@ -78,6 +78,13 @@ jobs:
 
           APP_PLIST="$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.tiendat.ipaproxy' "$APP_PLIST"
+
+          # Generate a unique official build ID and embed it in the app bundle.
+          # App.swift validates this marker before contacting the License Worker.
+          OFFICIAL_BUILD_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+          /usr/libexec/PlistBuddy -c "Set :IPAOfficialBuildID TIENDAT-OFFICIAL-BUILD-ID:${OFFICIAL_BUILD_ID}" "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :IPAOfficialBuildMarker' "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :IPAOfficialBuildID' "$APP_PLIST"
           EXECUTABLE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PLIST")
           test -n "$EXECUTABLE_NAME"
           test -f "$APP_PATH/$EXECUTABLE_NAME"
