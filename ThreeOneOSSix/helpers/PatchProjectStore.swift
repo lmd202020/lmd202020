@@ -132,7 +132,10 @@ final class PatchProjectStore: ObservableObject {
     }
 
     PatchProjectLibrary.bootstrap()
-    self.items = PatchProjectLibrary.load().filter { self.isWorkerManagedPackage($0) }
+    self.items = PatchProjectLibrary.load().filter {
+        self.isWorkerManagedPackage($0) || self.isBundledLocalPackage($0)
+    }
+    self.adminPatches = self.localBundledAdminPatches()
 
     // Fetch only lightweight metadata at launch. Patch binaries are downloaded
     // on demand after the user selects a patch.
@@ -146,6 +149,27 @@ final class PatchProjectStore: ObservableObject {
 
     private func isWorkerManagedPackage(_ item: PatchLibraryItem) -> Bool {
         item.packageURL.lastPathComponent.hasPrefix("RemoteRelease-")
+    }
+
+    private func isBundledLocalPackage(_ item: PatchLibraryItem) -> Bool {
+        item.packageURL.lastPathComponent.hasPrefix("Bundled-")
+    }
+
+    private func localBundledAdminPatches() -> [AdminPatch] {
+        items.compactMap { item in
+            guard isBundledLocalPackage(item), let project = item.project else { return nil }
+            let filename = item.packageURL.lastPathComponent.lowercased()
+            let name: String
+            if filename.contains("aimbody") { name = "AimBody" }
+            else if filename.contains("aimlock") { name = "AimLock" }
+            else if filename.contains("aimmagic") { name = "AimMagic" }
+            else if filename.contains("aimneck") { name = "AimNeck" }
+            else if filename.contains("nhetam") { name = "Nhẹ Tâm" }
+            else if filename.contains("dinhvi") { name = "Định vị súng" }
+            else { name = project.name }
+            let category = filename.contains("dinhvi") ? "location" : "aim"
+            return AdminPatch(id: item.id, name: name, target: "3105", category: category)
+        }
     }
 
     private func normalizedRemotePatchName(_ raw: String) -> String {
@@ -309,6 +333,11 @@ final class PatchProjectStore: ObservableObject {
         }
 
         workerPatchesByID = latestPatches
+
+        // Add bundled Source 1 packages to the same Patch screen. Remote
+        // metadata remains authoritative for RemoteRelease packages.
+        availablePatches.append(contentsOf: localBundledAdminPatches())
+
         adminPatches = availablePatches.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
@@ -393,6 +422,13 @@ final class PatchProjectStore: ObservableObject {
         guard !isBusy else { return }
 
         guard let metadata = workerPatchesByID[patch.id] else {
+            // Bundled local package: no Worker manifest entry is expected.
+            if let localItem = items.first(where: {
+                $0.id == patch.id && isBundledLocalPackage($0)
+            }) {
+                applyPatch(localItem)
+                return
+            }
             alert = PatchStoreAlert(
                 titleKey: "common.failed",
                 messageKey: "patch.apply_failed"
@@ -544,7 +580,9 @@ final class PatchProjectStore: ObservableObject {
 
     func reload() {
         PatchProjectLibrary.bootstrap()
-        items = PatchProjectLibrary.load().filter { isWorkerManagedPackage($0) }
+        items = PatchProjectLibrary.load().filter {
+            isWorkerManagedPackage($0) || isBundledLocalPackage($0)
+        }
         updateLoadIssues()
     }
 
@@ -570,19 +608,24 @@ func applyPatch(_ item: PatchLibraryItem) {
         guard let self else { return }
 
         do {
-            // Confirm the current Admin list and package hash before requesting
-            // a device signature bound to this exact remote Patch ID.
-            guard let enabledPatch = try await self.isWorkerPatchEnabled(item) else {
-                throw NSError(
-                    domain: "WorkerPatchAuthorization",
-                    code: 403,
-                    userInfo: [NSLocalizedDescriptionKey: "Patch chưa được bật hoặc đã bị tắt trên Admin"]
+            if self.isBundledLocalPackage(item) {
+                // Local bundled packages do not have a Worker/Admin record.
+                // They still require a currently validated app License.
+                try self.licenseManager.authorizeBundledPatch()
+            } else {
+                // Remote packages retain the original signed Worker/Admin flow.
+                guard let enabledPatch = try await self.isWorkerPatchEnabled(item) else {
+                    throw NSError(
+                        domain: "WorkerPatchAuthorization",
+                        code: 403,
+                        userInfo: [NSLocalizedDescriptionKey: "Patch chưa được bật hoặc đã bị tắt trên Admin"]
+                    )
+                }
+                try await self.licenseManager.authorizePatch(
+                    action: "patch_apply",
+                    patchID: enabledPatch.id
                 )
             }
-            try await self.licenseManager.authorizePatch(
-                action: "patch_apply",
-                patchID: enabledPatch.id
-            )
             _ = try await DevicePatchService.apply(
                 project: project,
                 licenseManager: self.licenseManager,

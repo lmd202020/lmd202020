@@ -71,6 +71,40 @@ enum PatchProjectLibrary {
         _ = try? authorCopiesRootURL(fileManager: fileManager)
         _ = try? originsRootURL(fileManager: fileManager)
         _ = try? userImportsRootURL(fileManager: fileManager)
+        installBundledPatchPackages(fileManager: fileManager)
+    }
+
+    /// Installs the six read-only packages shipped in the app bundle into the
+    /// existing private Patch library. Original package bytes are preserved.
+    /// Existing user copies are never overwritten.
+    private static func installBundledPatchPackages(fileManager: FileManager) {
+        guard let root = try? packageRootURL(fileManager: fileManager),
+              let resources = Bundle.main.urls(
+                forResourcesWithExtension: "3105",
+                subdirectory: "Patches"
+              ) else { return }
+
+        for sourceURL in resources.sorted(by: {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }) {
+            let destination = root.appendingPathComponent(
+                "Bundled-" + sourceURL.lastPathComponent,
+                isDirectory: false
+            )
+            guard !fileManager.fileExists(atPath: destination.path) else { continue }
+            do {
+                let packageData = try Data(contentsOf: sourceURL, options: .mappedIfSafe)
+                // Re-seal the package with the existing per-install Keychain key
+                // before it enters the private on-device Patch library.
+                let sealedData = try PatchKeyStore.sealRemotePackage(packageData)
+                try sealedData.write(
+                    to: destination,
+                    options: [.atomic, .completeFileProtection]
+                )
+            } catch {
+                log("patch: bundled package install failed for \\(sourceURL.lastPathComponent): \\(error.localizedDescription)")
+            }
+        }
     }
 
     static func backupRootURL(fileManager: FileManager = .default) throws -> URL {
