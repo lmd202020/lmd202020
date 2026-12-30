@@ -449,7 +449,7 @@ struct HomeView: View {
                 VStack(spacing: CGFloat(min(40, max(4, remoteTheme.config.sectionSpacing ?? 18)))) {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(remoteTheme.config.title ?? "TIENDAT").font(.system(size: 25, weight: .black, design: .rounded)).tracking(3).foregroundStyle(remotePrimaryText(remoteTheme.config))
+                            Text(remoteTheme.config.title ?? "HAMD MEDIA").font(.system(size: 25, weight: .black, design: .rounded)).tracking(3).foregroundStyle(remotePrimaryText(remoteTheme.config))
                             Text(remoteTheme.config.subtitle ?? "PATCH CONTROL CENTER").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.7).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.8))
                         }
                         Spacer()
@@ -568,15 +568,15 @@ struct HomeView: View {
                         Circle().fill(.green).frame(width: 9, height: 9).shadow(color: .green, radius: 6)
                         Text("SISTEMA PRONTO").font(.system(size: 10, weight: .black, design: .rounded)).tracking(1.2).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.72))
                         Spacer()
-                        Text("TIENDAT • PRONTO").font(.system(size: 9, weight: .bold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.8))
+                        Text("HAMD MEDIA • ULTRA VIP").font(.system(size: 9, weight: .bold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.8))
                     }
                     .padding(.horizontal, 14).padding(.vertical, 13)
                     .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
                     .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
             .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                    Text("Developed by TienDat").font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.72))
-                    Text("Zalo TienDat").font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.85))
-                    Button { UIApplication.shared.open(URL(string: "https://zalo.me/0986321175")!) } label: {
+                    Text("Developed by HAMD MEDIA").font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.72))
+                    Text("Zalo HAMD MEDIA").font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.85))
+                    Button { UIApplication.shared.open(URL(string: "https://zalo.me/0358648824")!) } label: {
                         Label("Zalo", systemImage: "paperplane.fill").font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(remotePrimaryText(remoteTheme.config))
                             .padding(.horizontal, 12).padding(.vertical, 9).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
                             .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
@@ -1011,7 +1011,7 @@ struct SettingsView: View {
                     HStack(spacing: 16) {
                         Image(systemName: "app.fill").font(.system(size: 30)).foregroundStyle(remotePrimaryText(remoteTheme.config)).frame(width: 60, height: 60).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config)).overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
             .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                        VStack(alignment: .leading) { Text("TienDat IPA").font(.title3.bold()).foregroundStyle(remotePrimaryText(remoteTheme.config)); Text("Phiên bản 2.0").font(.subheadline).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.7)) }
+                        VStack(alignment: .leading) { Text("HAMD MEDIA").font(.title3.bold()).foregroundStyle(remotePrimaryText(remoteTheme.config)); Text("Phiên bản 2.0").font(.subheadline).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.7)) }
                         Spacer()
                     }.padding(.top, 20)
                     

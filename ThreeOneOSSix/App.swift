@@ -32,7 +32,7 @@ struct ThreeOneOSSixApp: App {
         setupLogCapture()
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        log("app: TienDat \(appVersion) (\(appBuild)) launching -- iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
+        log("app: HAMD MEDIA \(appVersion) (\(appBuild)) launching -- iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
         SandboxAccess.prepare()
         PatchProjectLibrary.bootstrap()
     }
@@ -821,7 +821,7 @@ struct LicenseActivationView: View {
     @State private var showKey = true
     @FocusState private var keyFocused: Bool
 
-    private let zaloAdminURL = URL(string: "https://zalo.me/0986321175")!
+    private let zaloAdminURL = URL(string: "https://zalo.me/0358648824")!
 
     var body: some View {
         ZStack {
@@ -842,7 +842,7 @@ struct LicenseActivationView: View {
                         Text("KÍCH HOẠT LICENSE")
                             .font(.system(size: 23, weight: .black, design: .rounded))
                             .foregroundStyle(.white)
-                        Text("Nhập TienDatKey để xác thực thiết bị và thời hạn sử dụng.")
+                        Text("Nhập License Key để xác thực thiết bị và thời hạn sử dụng.")
                             .font(.system(size: 14))
                             .foregroundStyle(.white.opacity(0.68))
                             .multilineTextAlignment(.center)
@@ -944,7 +944,7 @@ struct LicenseActivationView: View {
                         keyFocused = false
                         UIApplication.shared.open(zaloAdminURL)
                     } label: {
-                        Label("LIÊN HỆ ZALO ADMIN", systemImage: "message.fill")
+                        Label("LIÊN HỆ HAMD MEDIA", systemImage: "message.fill")
                             .font(.system(size: 14, weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity, minHeight: 46)

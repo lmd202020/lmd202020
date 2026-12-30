@@ -7,7 +7,7 @@
     <string>en</string>
 
     <key>CFBundleDisplayName</key>
-    <string>IpaProxy</string>
+    <string>HAMD MEDIA</string>
 
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -53,7 +53,7 @@
     <string>TIENDAT-OFFICIAL-BUILD-ID:00000000-0000-4000-8000-000000000000</string>
 
     <key>CFBundleName</key>
-    <string>IpaProxy</string>
+    <string>HAMD MEDIA</string>
 
     <key>CFBundlePackageType</key>
     <string>APPL</string>
