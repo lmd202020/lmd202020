@@ -486,6 +486,20 @@ func authorizePatch(action: String, patchID: String? = nil) async throws {
     }
 }
 
+    /// License gate for packages embedded in the signed application bundle.
+    /// This intentionally does not claim Worker-side per-package authorization.
+    func authorizeBundledPatch() throws {
+        guard isLicensed else {
+            throw LicenseFailure.server("license_invalid")
+        }
+        guard let key = try keychainRead(
+            account: LicenseConfig.licenseAccount
+        ), !key.isEmpty else {
+            isLicensed = false
+            throw LicenseFailure.server("license_invalid")
+        }
+    }
+
     /// Downloads a Release asset using a device-bound, one-use Worker ticket.
     func downloadPatchData(patchID: String) async throws -> Data {
         guard isLicensed else { throw LicenseFailure.server("license_invalid") }
