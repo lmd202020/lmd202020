@@ -3,12 +3,14 @@ name: Build IpaProxy IPA
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
 
 permissions:
   contents: read
+
+concurrency:
+  group: ipaproxy-ios-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-ios:
@@ -20,73 +22,105 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Select Xcode
+      - name: Inspect Xcode and project
         run: |
           set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
           xcodebuild -version
           xcodebuild -showsdks
+          xcodebuild -list -project ThreeOneOSSix.xcodeproj
+          test -f tools/build_patch_catalog.py
+          test -f ThreeOneOSSix.xcodeproj/xcshareddata/xcschemes/3106.xcscheme
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.x"
 
-      - name: Generate PatchCatalog.dat from Patches
+      - name: Generate PatchCatalog.dat
         run: |
           set -euo pipefail
           python3 tools/build_patch_catalog.py
+          test -s PatchCatalog.dat
+          ls -lh PatchCatalog.dat
 
       - name: Build IpaProxy for iOS
         run: |
           set -euo pipefail
-
           xcodebuild \
             -project ThreeOneOSSix.xcodeproj \
             -scheme 3106 \
             -configuration Release \
             -sdk iphoneos \
-            -derivedDataPath build/DerivedData \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
             PRODUCT_BUNDLE_IDENTIFIER=com.tiendat.ipaproxy \
             PRODUCT_NAME=IpaProxy \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_IDENTITY= \
             IPHONEOS_DEPLOYMENT_TARGET=16.0 \
-            build
+            clean build
 
-      - name: Package unsigned IPA
+      - name: Package and verify unsigned IPA
         run: |
           set -euo pipefail
-
-          BUILD_DIR="build/DerivedData/Build/Products/Release-iphoneos"
+          BUILD_DIR="$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos"
           APP_PATH="$BUILD_DIR/IpaProxy.app"
-
-          if [ ! -d "$APP_PATH" ]; then
-            echo "ERROR: IpaProxy.app not found"
-            echo "Contents of $BUILD_DIR:"
+          test -d "$APP_PATH" || {
+            echo 'ERROR: IpaProxy.app was not produced.'
             ls -la "$BUILD_DIR" || true
             exit 1
-          fi
+          }
 
-          mkdir -p build/ios/ipa/Payload
-          rm -rf build/ios/ipa/Payload/IpaProxy.app
-          ditto "$APP_PATH" build/ios/ipa/Payload/IpaProxy.app
+          # PatchProjectLibrary loads this resource through Bundle.main.
+          # Add the generated catalog to the built app bundle without changing source files.
+          cp "$GITHUB_WORKSPACE/PatchCatalog.dat" "$APP_PATH/PatchCatalog.dat"
 
-          /usr/libexec/PlistBuddy \
-            -c "Set :CFBundleIdentifier com.tiendat.ipaproxy" \
-            build/ios/ipa/Payload/IpaProxy.app/Info.plist
+          APP_PLIST="$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.tiendat.ipaproxy' "$APP_PLIST"
+          EXECUTABLE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PLIST")
+          test -n "$EXECUTABLE_NAME"
+          test -f "$APP_PATH/$EXECUTABLE_NAME"
 
-          cd build/ios/ipa
+          mkdir -p "$GITHUB_WORKSPACE/build/ios/ipa/Payload"
+          rm -rf "$GITHUB_WORKSPACE/build/ios/ipa/Payload/IpaProxy.app"
+          ditto "$APP_PATH" "$GITHUB_WORKSPACE/build/ios/ipa/Payload/IpaProxy.app"
+
+          cd "$GITHUB_WORKSPACE/build/ios/ipa"
           /usr/bin/zip -qry IpaProxy-unsigned.ipa Payload
+          /usr/bin/unzip -t IpaProxy-unsigned.ipa
+          test -s IpaProxy-unsigned.ipa
+          shasum -a 256 IpaProxy-unsigned.ipa
+
+      - name: Verify Admin URL is not embedded in IPA
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import zipfile
+          ipa_path = "build/ios/ipa/IpaProxy-unsigned.ipa"
+          forbidden = (
+              b"https://ipa-device-server.dat1888haizz.workers.dev/admin",
+              b"http://ipa-device-server.dat1888haizz.workers.dev/admin",
+              b"ipa-device-server.dat1888haizz.workers.dev",
+          )
+          with zipfile.ZipFile(ipa_path) as ipa:
+              for entry in ipa.infolist():
+                  if entry.is_dir():
+                      continue
+                  data = ipa.read(entry)
+                  for value in forbidden:
+                      if value in data:
+                          raise SystemExit("ERROR: Admin URL found in IPA: " + entry.filename)
+          print("OK: Admin URL/Worker hostname not found as plaintext in IPA.")
+          PY
 
       - name: Upload IPA and build products
         uses: actions/upload-artifact@v4
         with:
           name: IpaProxy-unsigned-iOS
           path: |
-            build/ios/ipa/*.ipa
-            build/DerivedData/Build/Products/Release-iphoneos/*.app
+            build/ios/ipa/IpaProxy-unsigned.ipa
+            build/DerivedData/Build/Products/Release-iphoneos/IpaProxy.app
             build/DerivedData/Build/Products/Release-iphoneos/*.dSYM
           if-no-files-found: error
           retention-days: 14
