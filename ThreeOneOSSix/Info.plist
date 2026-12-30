@@ -49,6 +49,9 @@
     <key>IPAOfficialBuildMarker</key>
     <string>TIENDAT-OFFICIAL-IPA-V1</string>
 
+    <key>IPAOfficialBuildID</key>
+    <string>TIENDAT-OFFICIAL-BUILD-ID:00000000-0000-4000-8000-000000000000</string>
+
     <key>CFBundleName</key>
     <string>IpaProxy</string>
 
