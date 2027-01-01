@@ -181,7 +181,6 @@
 		3105A211 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3105A031; };
 		3106MUS1 /* background_music.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 3106MUS2; };
 		3106B900 /* AppBundlePatchBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3106B901; };
-		A6B0D0000000000000000002 /* Patches in Resources */ = {isa = PBXBuildFile; fileRef = A6B0D0000000000000000001; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -380,7 +379,6 @@
 		3106S103 /* FileInfoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileInfoView.swift; sourceTree = "<group>"; };
 		3106MUS2 /* background_music.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = background_music.mp3; sourceTree = "<group>"; };
 		3106B901 /* AppBundlePatchBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBundlePatchBrowserView.swift; sourceTree = "<group>"; };
-		A6B0D0000000000000000001 /* Patches */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Patches; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -417,7 +415,6 @@
 				3105A120 /* Localizable.strings */,
 				3105A031 /* Assets.xcassets */,
 				3106MUS2 /* background_music.mp3 */,
-                A6B0D0000000000000000001 /* Patches */,
 			);
 			path = ThreeOneOSSix;
 			sourceTree = "<group>";
@@ -700,7 +697,6 @@
 				3105A211,
 				3105A228,
 				3106MUS1,
-                A6B0D0000000000000000002 /* Patches in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
