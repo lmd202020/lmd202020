@@ -358,23 +358,23 @@ private struct LicensedContentView: View {
         .preferredColorScheme(.dark)
         .toolbarBackground(.visible, for: .tabBar)
         .toolbarBackground(Color(remoteHex: remoteTheme.config.tabBarColor ?? remoteTheme.config.backgroundColor ?? "#000000"), for: .tabBar)
-        .onChange(of: selectedTab) {
+        .onChange(of: selectedTab) { _ in
             refreshPatchesIfNeeded()
         }
         .onAppear {
             configureTabBarAppearance(theme: remoteTheme.config)
             appState.detectSupport()
         }
-        .onChange(of: remoteTheme.config.tabBarColor) {
+        .onChange(of: remoteTheme.config.tabBarColor) { _ in
             configureTabBarAppearance(theme: remoteTheme.config)
         }
-        .onChange(of: remoteTheme.config.tabBarBorderColor) {
+        .onChange(of: remoteTheme.config.tabBarBorderColor) { _ in
             configureTabBarAppearance(theme: remoteTheme.config)
         }
-        .onChange(of: remoteTheme.config.primaryTextColor) {
+        .onChange(of: remoteTheme.config.primaryTextColor) { _ in
             configureTabBarAppearance(theme: remoteTheme.config)
         }
-        .onChange(of: remoteTheme.config.secondaryTextColor) {
+        .onChange(of: remoteTheme.config.secondaryTextColor) { _ in
             configureTabBarAppearance(theme: remoteTheme.config)
         }
         .sheet(
@@ -490,7 +490,7 @@ struct HomeView: View {
                 UnlockView()
             }
         }
-        .onChange(of: scenePhase) {
+        .onChange(of: scenePhase) { _ in
             guard scenePhase == .active else { return }
         }
     }
