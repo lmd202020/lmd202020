@@ -358,26 +358,24 @@ private struct LicensedContentView: View {
         .preferredColorScheme(.dark)
         .toolbarBackground(.visible, for: .tabBar)
         .toolbarBackground(Color(remoteHex: remoteTheme.config.tabBarColor ?? remoteTheme.config.backgroundColor ?? "#000000"), for: .tabBar)
-        .onChange(of: selectedTab) { newValue in
-            if newValue == 1 {
-                patchStore.refreshRemoteCatalog()
-            }
+        .onChange(of: selectedTab) {
+            refreshPatchesIfNeeded()
         }
         .onAppear {
             configureTabBarAppearance(theme: remoteTheme.config)
             appState.detectSupport()
             Task { await remoteTheme.refresh() }
         }
-        .onChange(of: remoteTheme.config.tabBarColor) { _ in
+        .onChange(of: remoteTheme.config.tabBarColor) {
             configureTabBarAppearance(theme: remoteTheme.config)
         }
-        .onChange(of: remoteTheme.config.tabBarBorderColor) { _ in
+        .onChange(of: remoteTheme.config.tabBarBorderColor) {
             configureTabBarAppearance(theme: remoteTheme.config)
         }
-        .onChange(of: remoteTheme.config.primaryTextColor) { _ in
+        .onChange(of: remoteTheme.config.primaryTextColor) {
             configureTabBarAppearance(theme: remoteTheme.config)
         }
-        .onChange(of: remoteTheme.config.secondaryTextColor) { _ in
+        .onChange(of: remoteTheme.config.secondaryTextColor) {
             configureTabBarAppearance(theme: remoteTheme.config)
         }
         .sheet(
@@ -386,6 +384,12 @@ private struct LicensedContentView: View {
         ) { _ in
             PatchUnlockPrompt(store: patchStore)
         }
+    }
+
+    /// Keep the tab-change observer small to avoid expensive SwiftUI type-checking.
+    private func refreshPatchesIfNeeded() {
+        guard selectedTab == 1 else { return }
+        patchStore.refreshRemoteCatalog()
     }
 }
 
@@ -487,10 +491,9 @@ struct HomeView: View {
                 UnlockView()
             }
         }
-        .onChange(of: scenePhase) { phase in
-            if phase == .active {
-                Task { await remoteTheme.refresh() }
-            }
+        .onChange(of: scenePhase) {
+            guard scenePhase == .active else { return }
+            Task { await remoteTheme.refresh() }
         }
     }
 
