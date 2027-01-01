@@ -28,54 +28,11 @@ struct AdminPatch: Identifiable, Hashable {
     let category: String
 }
 
-private struct WorkerPatchList: Decodable {
-    let ok: Bool
+private struct GitHubPatchManifest: Decodable {
+    let schema_version: Int
+    let app: String
+    let version: Int
     let patches: [WorkerPatch]
-}
-
-private struct SignedWorkerPatchList: Decodable {
-    let ok: Bool
-    let signedPayload: String
-    let signature: String
-}
-
-private enum PatchManifestVerifier {
-    // Public key only. The matching private key is stored as a Worker secret.
-    private static let publicKeyBase64 = "iNOpheXH6m5CKOvxXaTmjSrCRDa/LW3/ZA2HDjEh25Y="
-
-    static func verifyAndDecode(_ envelopeData: Data) throws -> [WorkerPatch] {
-        let envelope = try JSONDecoder().decode(SignedWorkerPatchList.self, from: envelopeData)
-        guard envelope.ok,
-              let message = decodeBase64URL(envelope.signedPayload),
-              let signature = decodeBase64URL(envelope.signature),
-              let publicKeyData = Data(base64Encoded: publicKeyBase64) else {
-            throw NSError(domain: "WorkerPatchList", code: 498,
-                          userInfo: [NSLocalizedDescriptionKey: "Chữ ký danh sách Patch không hợp lệ"])
-        }
-
-        let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: publicKeyData)
-        guard publicKey.isValidSignature(signature, for: message) else {
-            throw NSError(domain: "WorkerPatchList", code: 498,
-                          userInfo: [NSLocalizedDescriptionKey: "Không xác minh được chữ ký danh sách Patch"])
-        }
-
-        let manifest = try JSONDecoder().decode(WorkerPatchList.self, from: message)
-        guard manifest.ok else {
-            throw NSError(domain: "WorkerPatchList", code: 498,
-                          userInfo: [NSLocalizedDescriptionKey: "Manifest Patch bị từ chối"])
-        }
-        return manifest.patches
-    }
-
-    private static func decodeBase64URL(_ value: String) -> Data? {
-        var normalized = value.replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let remainder = normalized.count % 4
-        if remainder != 0 {
-            normalized += String(repeating: "=", count: 4 - remainder)
-        }
-        return Data(base64Encoded: normalized)
-    }
 }
 
 private struct WorkerPatch: Decodable {
@@ -83,7 +40,37 @@ private struct WorkerPatch: Decodable {
     let name: String
     let target: String
     let category: String?
-    let sha256: String
+    let sha256: String?
+    let file: String
+    let enabled: Bool
+}
+
+private enum GitHubPatchConfig {
+    static let owner = "lmd202020"
+    static let repository = "HAMD-CLOUD-PATCH-DISTRIBUTION"
+    static let branch = "main"
+
+    static let manifestURL = URL(string:
+        "https://raw.githubusercontent.com/\(owner)/\(repository)/\(branch)/manifest/source.json"
+    )!
+
+    static func fileURL(_ relativePath: String) throws -> URL {
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.isEmpty,
+              components.count <= 8,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              relativePath.hasPrefix("patches/") else {
+            throw NSError(domain: "GitHubPatch", code: 400,
+                          userInfo: [NSLocalizedDescriptionKey: "Đường dẫn Patch không hợp lệ"])
+        }
+        var url = URL(string:
+            "https://raw.githubusercontent.com/\(owner)/\(repository)/\(branch)/"
+        )!
+        for component in components {
+            url.appendPathComponent(String(component))
+        }
+        return url
+    }
 }
 
 @MainActor
@@ -133,9 +120,9 @@ final class PatchProjectStore: ObservableObject {
 
     PatchProjectLibrary.bootstrap()
     self.items = PatchProjectLibrary.load().filter {
-        self.isWorkerManagedPackage($0) || self.isBundledLocalPackage($0)
+        self.isWorkerManagedPackage($0)
     }
-    self.adminPatches = self.localBundledAdminPatches()
+    self.adminPatches = []
 
     // Fetch only lightweight metadata at launch. Patch binaries are downloaded
     // on demand after the user selects a patch.
@@ -232,51 +219,56 @@ final class PatchProjectStore: ObservableObject {
         return cachedItem(for: patch)
     }
 
-    private func currentOfficialBuildHash() throws -> String {
-        guard Bundle.main.object(forInfoDictionaryKey: "IPAOfficialBuildMarker") as? String == "TIENDAT-OFFICIAL-IPA-V1",
-              let storedID = Bundle.main.object(forInfoDictionaryKey: "IPAOfficialBuildID") as? String,
-              storedID.hasPrefix("TIENDAT-OFFICIAL-BUILD-ID:") else {
-            throw NSError(domain: "WorkerPatchList", code: 403,
-                          userInfo: [NSLocalizedDescriptionKey: "IPA chưa có mã định danh chính thức"])
-        }
-        let rawID = String(storedID.dropFirst("TIENDAT-OFFICIAL-BUILD-ID:".count)).lowercased()
-        guard let buildID = UUID(uuidString: rawID) else {
-            throw NSError(domain: "WorkerPatchList", code: 403,
-                          userInfo: [NSLocalizedDescriptionKey: "Mã định danh IPA không hợp lệ"])
-        }
-        let canonicalID = buildID.uuidString.lowercased()
-        return SHA256.hash(data: Data(canonicalID.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-
     private func workerPatchList(target: String) async throws -> [WorkerPatch] {
-        let baseURL = WorkerEndpoint.url("/v2/patches")
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw NSError(domain: "WorkerPatchList", code: -1,
-                          userInfo: [NSLocalizedDescriptionKey: "URL không hợp lệ"])
-        }
-        let buildHash = try currentOfficialBuildHash()
-        components.queryItems = [
-            URLQueryItem(name: "target", value: target),
-            URLQueryItem(name: "channel", value: "stable"),
-            URLQueryItem(name: "buildHash", value: buildHash)
-        ]
-        guard let url = components.url else {
-            throw NSError(domain: "WorkerPatchList", code: -1,
-                          userInfo: [NSLocalizedDescriptionKey: "URL không hợp lệ"])
-        }
-
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: GitHubPatchConfig.manifestURL)
         request.httpMethod = "GET"
         request.timeoutInterval = 25
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw NSError(domain: "WorkerPatchList", code: status,
-                          userInfo: [NSLocalizedDescriptionKey: "HTTP \(status)"])
+            throw NSError(domain: "GitHubPatch", code: status,
+                          userInfo: [NSLocalizedDescriptionKey: "Không tải được manifest GitHub (HTTP \(status))"])
         }
-        return try PatchManifestVerifier.verifyAndDecode(data)
+
+        let manifest = try JSONDecoder().decode(GitHubPatchManifest.self, from: data)
+        guard manifest.schema_version == 1,
+              manifest.app == "HAMD MEDIA" else {
+            throw NSError(domain: "GitHubPatch", code: 422,
+                          userInfo: [NSLocalizedDescriptionKey: "Manifest HAMD CLOUD không hợp lệ"])
+        }
+
+        return manifest.patches.filter { $0.enabled && $0.target == target }
+    }
+
+    private func downloadGitHubPatchData(_ metadata: WorkerPatch) async throws -> Data {
+        // Keep the existing device-bound License gate in Worker/Keychain.
+        try licenseManager.authorizeBundledPatch()
+        let url = try GitHubPatchConfig.fileURL(metadata.file)
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw NSError(domain: "GitHubPatch", code: status,
+                          userInfo: [NSLocalizedDescriptionKey: "Không tải được file Patch (HTTP \(status))"])
+        }
+        if let expected = metadata.sha256, !expected.isEmpty {
+            let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard actual.caseInsensitiveCompare(expected) == .orderedSame else {
+                throw NSError(domain: "GitHubPatch", code: 498,
+                              userInfo: [NSLocalizedDescriptionKey: "SHA-256 file Patch không khớp"])
+            }
+        }
+        _ = try PatchPackageCodec.inspect(data)
+        return data
     }
 
     private func workerPatchListResult(target: String) async -> Result<[WorkerPatch], Error> {
@@ -289,6 +281,15 @@ final class PatchProjectStore: ObservableObject {
 
     private func downloadPatchesFromGithub() async {
         loadIssues = await downloadPatchesFromWorker()
+    }
+
+    /// Refresh the live GitHub catalog whenever the user opens the Features tab.
+    func refreshRemoteCatalog() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.downloadPatchesFromGithub()
+            self.updateLoadIssues()
+        }
     }
 
     /// Fetch the enabled patch metadata. Binary files are warmed in the background after this.
@@ -312,8 +313,11 @@ final class PatchProjectStore: ObservableObject {
                 for patch in patches {
                     guard patch.target == target,
                           let patchUUID = UUID(uuidString: patch.id),
-                          patch.sha256.count == 64 else {
-                        failures.append("\(patch.name): metadata Worker không hợp lệ")
+                          !patch.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          !patch.file.isEmpty,
+                          patch.file.hasPrefix("patches/"),
+                          (patch.sha256 == nil || patch.sha256?.count == 64) else {
+                        failures.append("\(patch.name): metadata GitHub không hợp lệ")
                         continue
                     }
                     // The first row for a name+target is authoritative. This also
@@ -322,21 +326,19 @@ final class PatchProjectStore: ObservableObject {
                     let nameKey = remotePatchKey(name: patch.name, target: patch.target)
                     guard seenRemoteNames.insert(nameKey).inserted else { continue }
                     latestPatches[patchUUID] = patch
+                    let rawCategory = (patch.category ?? "legacy").lowercased()
+                    let category = rawCategory == "dinh-vi" ? "location" : rawCategory
                     availablePatches.append(
-                        AdminPatch(id: patchUUID, name: patch.name, target: patch.target, category: patch.category ?? "legacy")
+                        AdminPatch(id: patchUUID, name: patch.name, target: patch.target, category: category)
                     )
                 }
             case .failure(let error):
-                failures.append("Worker Patch \(target): \(error.localizedDescription)")
-                log("patch: Worker list failed target=\(target): \(error)")
+                failures.append("GitHub Patch \(target): \(error.localizedDescription)")
+                log("patch: GitHub manifest failed target=\(target): \(error)")
             }
         }
 
         workerPatchesByID = latestPatches
-
-        // Add bundled Source 1 packages to the same Patch screen. Remote
-        // metadata remains authoritative for RemoteRelease packages.
-        availablePatches.append(contentsOf: localBundledAdminPatches())
 
         adminPatches = availablePatches.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
@@ -359,7 +361,8 @@ final class PatchProjectStore: ObservableObject {
                    let data = try? PatchProjectLibrary.readPackage(at: cached.packageURL) {
                     let hash = SHA256.hash(data: data)
                         .map { String(format: "%02x", $0) }.joined()
-                    if hash.caseInsensitiveCompare(metadata.sha256) == .orderedSame,
+                    if (metadata.sha256 == nil || metadata.sha256?.isEmpty == true ||
+                        hash.caseInsensitiveCompare(metadata.sha256 ?? "") == .orderedSame),
                        (try? PatchPackageCodec.inspect(data)) != nil {
                         // Migrate an older UUID-named cache to the stable name-based path.
                         let destination = try? PatchProjectLibrary.packageRootURL()
@@ -382,15 +385,8 @@ final class PatchProjectStore: ObservableObject {
 
                 self.prefetchingPatchID = patch.id
                 do {
-                    let data = try await self.licenseManager.downloadPatchData(patchID: metadata.id)
+                    let data = try await self.downloadGitHubPatchData(metadata)
                     if Task.isCancelled { break }
-                    let hash = SHA256.hash(data: data)
-                        .map { String(format: "%02x", $0) }.joined()
-                    guard hash.caseInsensitiveCompare(metadata.sha256) == .orderedSame else {
-                        throw NSError(domain: "WorkerPatchPrefetch", code: 1,
-                                      userInfo: [NSLocalizedDescriptionKey: "SHA-256 không khớp"])
-                    }
-                    _ = try PatchPackageCodec.inspect(data)
                     let root = try PatchProjectLibrary.packageRootURL()
                     let destination = root.appendingPathComponent(
                         self.remoteCacheFilename(name: patch.name, target: patch.target)
@@ -440,7 +436,8 @@ final class PatchProjectStore: ObservableObject {
            let cachedData = try? PatchProjectLibrary.readPackage(at: cachedItem.packageURL) {
             let cachedHash = SHA256.hash(data: cachedData)
                 .map { String(format: "%02x", $0) }.joined()
-            if cachedHash.caseInsensitiveCompare(metadata.sha256) == .orderedSame,
+            if (metadata.sha256 == nil || metadata.sha256?.isEmpty == true ||
+                cachedHash.caseInsensitiveCompare(metadata.sha256 ?? "") == .orderedSame),
                (try? PatchPackageCodec.inspect(cachedData)) != nil {
                 applyPatch(cachedItem)
                 return
@@ -489,21 +486,10 @@ final class PatchProjectStore: ObservableObject {
                     self.remoteCacheFilename(name: patch.name, target: patch.target)
                 )
 
-                let packageData = try await self.licenseManager.downloadPatchData(
-                    patchID: metadata.id
-                )
+                let packageData = try await self.downloadGitHubPatchData(metadata)
                 let actualHash = SHA256.hash(data: packageData)
                     .map { String(format: "%02x", $0) }.joined()
 
-                guard actualHash.caseInsensitiveCompare(metadata.sha256) == .orderedSame else {
-                    throw NSError(
-                        domain: "WorkerPatchDownload",
-                        code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: "SHA-256 không khớp"]
-                    )
-                }
-
-                _ = try PatchPackageCodec.inspect(packageData)
                 let sealedPackage = try PatchKeyStore.sealRemotePackage(packageData)
                 try sealedPackage.write(
                     to: destination,
@@ -566,7 +552,8 @@ final class PatchProjectStore: ObservableObject {
         let data = try PatchProjectLibrary.readPackage(at: item.packageURL)
         let actualHash = SHA256.hash(data: data)
             .map { String(format: "%02x", $0) }.joined()
-        guard actualHash.caseInsensitiveCompare(patch.sha256) == .orderedSame else {
+        if let expected = patch.sha256, !expected.isEmpty,
+           actualHash.caseInsensitiveCompare(expected) != .orderedSame {
             log("patch: activation denied; cached package hash mismatch \(filename)")
             return nil
         }
@@ -581,7 +568,7 @@ final class PatchProjectStore: ObservableObject {
     func reload() {
         PatchProjectLibrary.bootstrap()
         items = PatchProjectLibrary.load().filter {
-            isWorkerManagedPackage($0) || isBundledLocalPackage($0)
+            isWorkerManagedPackage($0)
         }
         updateLoadIssues()
     }
@@ -613,18 +600,17 @@ func applyPatch(_ item: PatchLibraryItem) {
                 // They still require a currently validated app License.
                 try self.licenseManager.authorizeBundledPatch()
             } else {
-                // Remote packages retain the original signed Worker/Admin flow.
-                guard let enabledPatch = try await self.isWorkerPatchEnabled(item) else {
+                // GitHub controls the live enabled state. The existing Worker remains
+                // the License authority; no GitHub token or patch API credential is
+                // embedded in the IPA.
+                guard try await self.isWorkerPatchEnabled(item) != nil else {
                     throw NSError(
-                        domain: "WorkerPatchAuthorization",
+                        domain: "GitHubPatchAuthorization",
                         code: 403,
-                        userInfo: [NSLocalizedDescriptionKey: "Patch chưa được bật hoặc đã bị tắt trên Admin"]
+                        userInfo: [NSLocalizedDescriptionKey: "Patch chưa được bật hoặc đã bị gỡ trên Admin"]
                     )
                 }
-                try await self.licenseManager.authorizePatch(
-                    action: "patch_apply",
-                    patchID: enabledPatch.id
-                )
+                try self.licenseManager.authorizeBundledPatch()
             }
             _ = try await DevicePatchService.apply(
                 project: project,
