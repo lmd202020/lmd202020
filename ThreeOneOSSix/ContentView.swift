@@ -364,7 +364,6 @@ private struct LicensedContentView: View {
         .onAppear {
             configureTabBarAppearance(theme: remoteTheme.config)
             appState.detectSupport()
-            Task { await remoteTheme.refresh() }
         }
         .onChange(of: remoteTheme.config.tabBarColor) {
             configureTabBarAppearance(theme: remoteTheme.config)
@@ -493,7 +492,6 @@ struct HomeView: View {
         }
         .onChange(of: scenePhase) {
             guard scenePhase == .active else { return }
-            Task { await remoteTheme.refresh() }
         }
     }
 
