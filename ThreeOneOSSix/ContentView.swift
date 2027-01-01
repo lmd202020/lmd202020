@@ -76,7 +76,6 @@ private struct RemoteThemeConfig: Codable {
 private final class RemoteAppTheme: ObservableObject {
     static let shared = RemoteAppTheme()
     @Published private(set) var config = RemoteThemeConfig()
-    private let endpoint = WorkerEndpoint.url("/v2/theme")
     private let cacheKey = "remote_app_theme_v1"
 
     private init() {
@@ -85,23 +84,8 @@ private final class RemoteAppTheme: ObservableObject {
             config = cached
             AudioManager.shared.applyRemoteSettings(enabled: cached.musicEnabled ?? true, volume: cached.musicVolume ?? 0.5, url: cached.musicURL)
         }
-        Task { await refresh() }
-    }
-
-    func refresh() async {
-        do {
-            let (data, response) = try await URLSession.shared.data(from: endpoint)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
-            let payload = try JSONDecoder().decode(RemoteThemeEnvelope.self, from: data)
-            guard let latest = payload.theme else { return }
-            config = latest
-            AudioManager.shared.applyRemoteSettings(enabled: latest.musicEnabled ?? true, volume: latest.musicVolume ?? 0.5, url: latest.musicURL)
-            if let cached = try? JSONEncoder().encode(latest) {
-                UserDefaults.standard.set(cached, forKey: cacheKey)
-            }
-        } catch {
-            print("Remote theme refresh failed: \(error)")
-        }
+        // Remote theme fetching is intentionally disabled in GitHub-only Patch mode.
+        // Cached theme settings remain available; License continues using its Worker.
     }
 }
 
@@ -142,9 +126,8 @@ private func remoteCardShadow(_ config: RemoteThemeConfig) -> (Color, CGFloat) {
 }
 
 private func playableThemeVideoURL(_ originalURL: URL) -> URL {
-    var components = URLComponents(url: WorkerEndpoint.url("/v2/theme/media"), resolvingAgainstBaseURL: false)
-    components?.queryItems = [URLQueryItem(name: "url", value: originalURL.absoluteString)]
-    return components?.url ?? originalURL
+    // GitHub-only Patch mode no longer proxies theme media through Worker.
+    return originalURL
 }
 
 private struct LoopingBackgroundVideo: UIViewRepresentable {
@@ -375,6 +358,11 @@ private struct LicensedContentView: View {
         .preferredColorScheme(.dark)
         .toolbarBackground(.visible, for: .tabBar)
         .toolbarBackground(Color(remoteHex: remoteTheme.config.tabBarColor ?? remoteTheme.config.backgroundColor ?? "#000000"), for: .tabBar)
+        .onChange(of: selectedTab) { newValue in
+            if newValue == 1 {
+                patchStore.refreshRemoteCatalog()
+            }
+        }
         .onAppear {
             configureTabBarAppearance(theme: remoteTheme.config)
             appState.detectSupport()
