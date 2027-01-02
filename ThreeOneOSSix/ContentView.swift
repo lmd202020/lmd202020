@@ -908,29 +908,11 @@ struct FeaturesView: View {
                     patchStore.applyAdminPatch(patch)
                 }
             } label: {
-                ZStack {
-                    Capsule()
-                        .fill(Color(remoteHex: isEnabled
-                            ? (remoteTheme.config.patchOnTrackColor ?? remoteTheme.config.accent)
-                            : (remoteTheme.config.patchOffTrackColor ?? "#ffffff"))
-                            .opacity(isEnabled ? 1 : 0.2))
-                        .frame(
-                            width: CGFloat(min(90, max(42, remoteTheme.config.patchSwitchWidth ?? 50))),
-                            height: CGFloat(min(48, max(24, remoteTheme.config.patchSwitchHeight ?? 30)))
-                        )
-                    Circle()
-                        .fill(Color(remoteHex: isEnabled
-                            ? (remoteTheme.config.patchOnKnobColor ?? "#000000")
-                            : (remoteTheme.config.patchOffKnobColor ?? "#ffffff")))
-                        .frame(
-                            width: CGFloat(min(38, max(18, (remoteTheme.config.patchSwitchHeight ?? 30) - 6))),
-                            height: CGFloat(min(38, max(18, (remoteTheme.config.patchSwitchHeight ?? 30) - 6)))
-                        )
-                        .offset(x: isEnabled
-                            ? CGFloat(min(20, max(8, ((remoteTheme.config.patchSwitchWidth ?? 50) - (remoteTheme.config.patchSwitchHeight ?? 30)) / 2)))
-                            : -CGFloat(min(20, max(8, ((remoteTheme.config.patchSwitchWidth ?? 50) - (remoteTheme.config.patchSwitchHeight ?? 30)) / 2))))
-                        .shadow(radius: 2)
-                }
+                HAMDFeatureSwitchVisual(
+                    isOn: isEnabled,
+                    width: CGFloat(min(90, max(54, remoteTheme.config.patchSwitchWidth ?? 58))),
+                    height: CGFloat(min(48, max(32, remoteTheme.config.patchSwitchHeight ?? 34)))
+                )
             }
             .buttonStyle(.plain)
             .disabled(patchStore.isBusy)
@@ -1002,7 +984,7 @@ struct SettingsView: View {
                     
                     VStack(alignment: .leading, spacing: 12) {
                         Text("ÂM THANH").font(.caption).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.5))
-                        HStack { Text("Nhạc Nền").foregroundStyle(remotePrimaryText(remoteTheme.config)); Spacer(); Toggle("", isOn: $audioManager.isPlaying).tint(Color(remoteHex: remoteTheme.config.accent)) }
+                        HStack { Text("Nhạc Nền").foregroundStyle(remotePrimaryText(remoteTheme.config)); Spacer(); Toggle("", isOn: $audioManager.isPlaying).toggleStyle(HAMDFeatureToggleStyle()) }
                             .padding(remoteCardPadding(remoteTheme.config)).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config)).overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
             .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
                     }
