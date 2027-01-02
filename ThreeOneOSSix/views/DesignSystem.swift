@@ -168,3 +168,45 @@ struct AppLogo: View {
         .accessibilityHidden(true)
     }
 }
+
+
+/// Premium HAMD MEDIA switch visual. The parent control owns the original action/state.
+struct HAMDFeatureSwitchVisual: View {
+    let isOn: Bool
+    var width: CGFloat = 58
+    var height: CGFloat = 34
+    var body: some View {
+        ZStack(alignment: isOn ? .trailing : .leading) {
+            Capsule()
+                .fill(isOn
+                      ? LinearGradient(colors: [AppTheme.electricBlue, AppTheme.iceCyan], startPoint: .leading, endPoint: .trailing)
+                      : LinearGradient(colors: [AppTheme.graphite, AppTheme.deepNavy], startPoint: .leading, endPoint: .trailing))
+                .overlay(Capsule().strokeBorder(isOn ? AppTheme.iceCyan.opacity(0.65) : AppTheme.titanium.opacity(0.22), lineWidth: 0.9))
+                .shadow(color: isOn ? AppTheme.electricBlue.opacity(0.38) : .clear, radius: 9, y: 2)
+            Circle()
+                .fill(LinearGradient(colors: [Color.white, AppTheme.titanium], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: height - 7, height: height - 7)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 0.6))
+                .shadow(color: .black.opacity(0.38), radius: 3, y: 2)
+                .padding(3.5)
+        }
+        .frame(width: width, height: height)
+        .animation(.spring(response: 0.28, dampingFraction: 0.78), value: isOn)
+        .accessibilityHidden(true)
+    }
+}
+
+struct HAMDFeatureToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            configuration.label
+            Spacer(minLength: 8)
+            Button { configuration.isOn.toggle() } label: {
+                HAMDFeatureSwitchVisual(isOn: configuration.isOn, width: 54, height: 32)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(configuration.isOn ? "Đang bật" : "Đang tắt")
+            .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
+        }
+    }
+}
