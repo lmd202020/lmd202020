@@ -640,7 +640,7 @@ struct FeaturesView: View {
         switch patch.category.lowercased() {
         case "aim": return .aim
         case "mod": return .mod
-        case "location", "định vị", "dinh vi": return .location
+        case "location", "định vị", "dinh vi", "dinh-vi": return .location
         default: break // Patch cũ: tiếp tục phân loại theo tên để không đổi vị trí hiển thị.
         }
 
@@ -865,10 +865,6 @@ struct FeaturesView: View {
                     ForEach(Array(filteredPatches.enumerated()), id: \.element.id) { index, patch in
                         let displayName = displayPatchName(patch)
                         patchRow(patch: patch, displayName: displayName)
-                    }
-                    if selectedCategory == .location {
-                        LocationReplacementFilesView(licenseManager: licenseManager)
-                            .padding(.top, 2)
                     }
                 }
             }
