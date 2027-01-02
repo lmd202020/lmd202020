@@ -45,22 +45,6 @@ private struct WorkerPatch: Decodable {
     let enabled: Bool
 }
 
-/// Converts the server's stable slug IDs (for example "aimbody") into
-/// deterministic UUIDs used by the existing on-device patch model.
-private func stablePatchUUID(from serverID: String) -> UUID? {
-    let normalized = serverID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !normalized.isEmpty else { return nil }
-
-    let digest = SHA256.hash(data: Data(normalized.utf8))
-    var hex = digest.map { String(format: "%02x", $0) }.joined().prefix(32).map(String.init)
-    guard hex.count == 32 else { return nil }
-    hex[12] = "5"
-    hex[16] = "a"
-
-    let value = "\\(hex[0...7].joined())-\\(hex[8...11].joined())-\\(hex[12...15].joined())-\\(hex[16...19].joined())-\\(hex[20...31].joined())"
-    return UUID(uuidString: value)
-}
-
 private enum GitHubPatchConfig {
     static let owner = "lmd202020"
     static let repository = "HAMD-CLOUD-PATCH-DISTRIBUTION"
@@ -235,6 +219,26 @@ final class PatchProjectStore: ObservableObject {
         return cachedItem(for: patch)
     }
 
+    /// Stable internal UUID for GitHub manifest IDs such as "aimbody".
+    /// UUID-shaped IDs remain unchanged for backward compatibility.
+    private func internalPatchID(for remoteID: String) -> UUID? {
+        let normalized = remoteID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return nil }
+        if let uuid = UUID(uuidString: normalized) { return uuid }
+
+        let digest = SHA256.hash(data: Data(normalized.utf8))
+        var bytes = Array(digest.prefix(16))
+        // Mark as a name-based UUID (version 5 style) with RFC 4122 variant bits.
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
     private func workerPatchList(target: String) async throws -> [WorkerPatch] {
         var request = URLRequest(url: GitHubPatchConfig.manifestURL)
         request.httpMethod = "GET"
@@ -328,7 +332,7 @@ final class PatchProjectStore: ObservableObject {
             case .success(let patches):
                 for patch in patches {
                     guard patch.target == target,
-                          let patchUUID = stablePatchUUID(from: patch.id),
+                          let patchUUID = internalPatchID(for: patch.id),
                           !patch.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                           !patch.file.isEmpty,
                           patch.file.hasPrefix("patches/"),
@@ -553,7 +557,7 @@ final class PatchProjectStore: ObservableObject {
                   )
               }) ?? workerPatchesByID.values.first(where: { candidate in
                   guard candidate.target == target,
-                        let remoteID = UUID(uuidString: candidate.id) else { return false }
+                        let remoteID = internalPatchID(for: candidate.id) else { return false }
                   return item.id == remoteID
               }) else {
             log("patch: activation denied; local package has no matching Admin name: \(filename)")
