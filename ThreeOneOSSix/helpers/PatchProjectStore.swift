@@ -45,6 +45,22 @@ private struct WorkerPatch: Decodable {
     let enabled: Bool
 }
 
+/// Converts the server's stable slug IDs (for example "aimbody") into
+/// deterministic UUIDs used by the existing on-device patch model.
+private func stablePatchUUID(from serverID: String) -> UUID? {
+    let normalized = serverID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !normalized.isEmpty else { return nil }
+
+    let digest = SHA256.hash(data: Data(normalized.utf8))
+    var hex = digest.map { String(format: "%02x", $0) }.joined().prefix(32).map(String.init)
+    guard hex.count == 32 else { return nil }
+    hex[12] = "5"
+    hex[16] = "a"
+
+    let value = "\\(hex[0...7].joined())-\\(hex[8...11].joined())-\\(hex[12...15].joined())-\\(hex[16...19].joined())-\\(hex[20...31].joined())"
+    return UUID(uuidString: value)
+}
+
 private enum GitHubPatchConfig {
     static let owner = "lmd202020"
     static let repository = "HAMD-CLOUD-PATCH-DISTRIBUTION"
@@ -312,7 +328,7 @@ final class PatchProjectStore: ObservableObject {
             case .success(let patches):
                 for patch in patches {
                     guard patch.target == target,
-                          let patchUUID = UUID(uuidString: patch.id),
+                          let patchUUID = stablePatchUUID(from: patch.id),
                           !patch.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                           !patch.file.isEmpty,
                           patch.file.hasPrefix("patches/"),
