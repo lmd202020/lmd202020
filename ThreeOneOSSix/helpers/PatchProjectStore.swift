@@ -1,1184 +1,1127 @@
-import SwiftUI
-import UIKit
-import AVFoundation
+import Foundation
+import CryptoKit
 
-private struct RemoteThemeEnvelope: Decodable {
-    let theme: RemoteThemeConfig?
+struct PatchStoreAlert: Identifiable {
+    let id = UUID()
+    let titleKey: String
+    let messageKey: String
+    var messageArgument: String?
+
+    init(titleKey: String, messageKey: String, messageArgument: String? = nil) {
+        self.titleKey = titleKey
+        self.messageKey = messageKey
+        self.messageArgument = messageArgument
+    }
+
+    func message(language: AppLanguage) -> String {
+        if let messageArgument {
+            return language.text(messageKey, messageArgument)
+        }
+        return language.text(messageKey)
+    }
 }
 
-private struct RemoteThemeConfig: Codable {
-    var showDeviceStatus: Bool?
-    var showLaunchGame: Bool?
-    var showCleaner: Bool?
-    var showSystemFooter: Bool?
-    var showGameCard: Bool?
-    var showAimCategory: Bool?
-    var showModCategory: Bool?
-    var showLocationCategory: Bool?
-    var gameTitle: String?
-    var gameBundleLabel: String?
-    var gameURLScheme: String?
-    var musicEnabled: Bool?
-    var musicVolume: Double?
-    var announcementEnabled: Bool?
-    var announcement: String?
-    var musicURL: String?
-    var title: String?
-    var subtitle: String?
-    var backgroundURL: String?
-    var backgroundType: String?
-    var homeBackgroundURL: String?
-    var homeBackgroundType: String?
-    var featuresBackgroundURL: String?
-    var featuresBackgroundType: String?
-    var settingsBackgroundURL: String?
-    var settingsBackgroundType: String?
-    var accent: String?
-    var overlay: Double?
-    var cardOpacity: Double?
-    var tabHome: String?
-    var tabFeatures: String?
-    var tabSettings: String?
-    var patchTitle: String?
-    var patchNames: [String: String]?
-    var patchAimNote: String?
-    var patchModNote: String?
-    var patchLocationNote: String?
-    var order: [String]?
-    var cardColor: String?
-    var cardBorderColor: String?
-    var primaryTextColor: String?
-    var secondaryTextColor: String?
-    var patchOffTrackColor: String?
-    var patchOffKnobColor: String?
-    var patchOnTrackColor: String?
-    var patchOnKnobColor: String?
-    var cardCornerRadius: Double?
-    var cardBorderWidth: Double?
-    var patchSwitchWidth: Double?
-    var patchSwitchHeight: Double?
-    var backgroundColor: String?
-    var backgroundOverlayColor: String?
-    var buttonColor: String?
-    var buttonTextColor: String?
-    var iconColor: String?
-    var tabBarColor: String?
-    var tabBarBorderColor: String?
-    var cardShape: String?
-    var buttonCornerRadius: Double?
-    var cardPadding: Double?
-    var sectionSpacing: Double?
-    var cardShadowRadius: Double?
-    var cardShadowColor: String?
+struct AdminPatch: Identifiable, Hashable {
+    let id: UUID
+    let name: String
+    let target: String
+    let category: String
+}
+
+private struct GitHubPatchManifest: Decodable {
+    let schema_version: Int
+    let app: String
+    let version: Int
+    let patches: [WorkerPatch]
+}
+
+private struct WorkerPatch: Decodable {
+    let id: String
+    let name: String
+    let target: String
+    let category: String?
+    let sha256: String?
+    let file: String
+    let enabled: Bool
+}
+
+private enum GitHubPatchConfig {
+    static let owner = "lmd202020"
+    static let repository = "HAMD-CLOUD-PATCH-DISTRIBUTION"
+    static let branch = "main"
+
+    static let manifestURL = URL(string:
+        "https://raw.githubusercontent.com/\(owner)/\(repository)/\(branch)/manifest/source.json"
+    )!
+
+    static func fileURL(_ relativePath: String) throws -> URL {
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.isEmpty,
+              components.count <= 8,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              relativePath.hasPrefix("patches/") else {
+            throw NSError(domain: "GitHubPatch", code: 400,
+                          userInfo: [NSLocalizedDescriptionKey: "Đường dẫn Patch không hợp lệ"])
+        }
+        var url = URL(string:
+            "https://raw.githubusercontent.com/\(owner)/\(repository)/\(branch)/"
+        )!
+        for component in components {
+            url.appendPathComponent(String(component))
+        }
+        return url
+    }
 }
 
 @MainActor
-private final class RemoteAppTheme: ObservableObject {
-    static let shared = RemoteAppTheme()
-    @Published private(set) var config = RemoteThemeConfig()
-    private let cacheKey = "remote_app_theme_v1"
-
-    private init() {
-        if let data = UserDefaults.standard.data(forKey: cacheKey),
-           let cached = try? JSONDecoder().decode(RemoteThemeConfig.self, from: data) {
-            config = cached
-            AudioManager.shared.applyRemoteSettings(enabled: cached.musicEnabled ?? true, volume: cached.musicVolume ?? 0.5, url: cached.musicURL)
-        }
-        // Remote theme fetching is intentionally disabled in GitHub-only Patch mode.
-        // Cached theme settings remain available; License continues using its Worker.
-    }
-}
-
-private func remoteCardShape(_ config: RemoteThemeConfig) -> RoundedRectangle {
-    let radius: CGFloat
-    switch config.cardShape ?? "rounded" {
-    case "square": radius = 0
-    case "capsule": radius = 999
-    default: radius = CGFloat(min(48, max(0, config.cardCornerRadius ?? 16)))
-    }
-    return RoundedRectangle(cornerRadius: radius, style: .continuous)
-}
-private func remoteCardFill(_ config: RemoteThemeConfig) -> Color {
-    Color(remoteHex: config.cardColor ?? "#ffffff")
-        .opacity(min(1, max(0, config.cardOpacity ?? 0.1)))
-}
-private func remoteCardBorder(_ config: RemoteThemeConfig) -> Color {
-    Color(remoteHex: config.cardBorderColor ?? "#ffffff")
-}
-private func remotePrimaryText(_ config: RemoteThemeConfig) -> Color {
-    Color(remoteHex: config.primaryTextColor ?? "#ffffff")
-}
-private func remoteSecondaryText(_ config: RemoteThemeConfig) -> Color {
-    Color(remoteHex: config.secondaryTextColor ?? "#b3b3b3")
-}
-private func remoteButtonShape(_ config: RemoteThemeConfig) -> RoundedRectangle {
-    RoundedRectangle(cornerRadius: CGFloat(min(48, max(0, config.buttonCornerRadius ?? 16))), style: .continuous)
-}
-private func remoteCardBorderWidth(_ config: RemoteThemeConfig) -> CGFloat {
-    CGFloat(min(8, max(0, config.cardBorderWidth ?? 0.7)))
-}
-private func remoteCardPadding(_ config: RemoteThemeConfig) -> CGFloat {
-    CGFloat(min(32, max(4, config.cardPadding ?? 16)))
-}
-private func remoteCardShadow(_ config: RemoteThemeConfig) -> (Color, CGFloat) {
-    let radius = CGFloat(min(30, max(0, config.cardShadowRadius ?? 0)))
-    return (Color(remoteHex: config.cardShadowColor ?? "#000000").opacity(radius > 0 ? 0.45 : 0), radius)
-}
-
-private func playableThemeVideoURL(_ originalURL: URL) -> URL {
-    // GitHub-only Patch mode no longer proxies theme media through Worker.
-    return originalURL
-}
-
-private struct LoopingBackgroundVideo: UIViewRepresentable {
-    let url: URL
-
-    final class PlayerView: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    }
-
-    final class Coordinator {
-        var player: AVQueuePlayer?
-        var looper: AVPlayerLooper?
-        var currentURL: URL?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> PlayerView {
-        let view = PlayerView()
-        view.backgroundColor = .clear
-        view.playerLayer.backgroundColor = UIColor.clear.cgColor
-        view.playerLayer.videoGravity = .resizeAspectFill
-        configure(view, coordinator: context.coordinator)
-        return view
-    }
-
-    func updateUIView(_ view: PlayerView, context: Context) {
-        if context.coordinator.currentURL != url {
-            configure(view, coordinator: context.coordinator)
+final class PatchProjectStore: ObservableObject {
+    private let licenseManager: LicenseManager
+    @Published private(set) var items: [PatchLibraryItem] = []
+    @Published private(set) var adminPatches: [AdminPatch] = []
+    @Published private(set) var isBusy = false
+    @Published private(set) var loadIssues: [String] = []
+    @Published var passwordRequest: PatchPasswordRequest?
+    @Published var alert: PatchStoreAlert?
+    @Published var unlockErrorKey: String?
+    
+    // Lưu trạng thái bật/tắt của nút gạt
+    @Published var activePatchIDs: Set<UUID> = [] {
+        didSet {
+            let ids = activePatchIDs.map { $0.uuidString }
+            UserDefaults.standard.set(ids, forKey: "com.tiendat.develop.activePatchIDs")
         }
     }
 
-    private func configure(_ view: PlayerView, coordinator: Coordinator) {
-        coordinator.player?.pause()
-        coordinator.looper = nil
-        let item = AVPlayerItem(url: url)
-        let queue = AVQueuePlayer()
-        queue.isMuted = true
-        queue.actionAtItemEnd = .none
-        coordinator.player = queue
-        coordinator.looper = AVPlayerLooper(player: queue, templateItem: item)
-        coordinator.currentURL = url
-        view.playerLayer.player = queue
-        queue.play()
+    private struct PendingUnlock {
+        let data: Data
+        let summary: PatchPackageSummary
+        let existingURL: URL?
+        let origin: PatchPackageOrigin?
     }
 
-    static func dismantleUIView(_ view: PlayerView, coordinator: Coordinator) {
-        coordinator.player?.pause()
-        view.playerLayer.player = nil
-        coordinator.looper = nil
-        coordinator.player = nil
-    }
-}
+    private var pendingUnlock: PendingUnlock?
+    // Names supplied by the Admin API are authoritative for remote packages.
+    // A password-protected package has no decoded project name until unlocked.
+    private var workerPatchesByID: [UUID: WorkerPatch] = [:]
+    private var prefetchTask: Task<Void, Never>?
+    private var prefetchingPatchID: UUID?
+    private var prioritizedPrefetchPatchID: UUID?
 
-private extension Color {
-    init(remoteHex: String?) {
-        let raw = (remoteHex ?? "#ffffff").trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        let value = UInt64(raw, radix: 16) ?? 0xFFFFFF
-        self.init(
-            .sRGB,
-            red: Double((value >> 16) & 0xFF) / 255,
-            green: Double((value >> 8) & 0xFF) / 255,
-            blue: Double(value & 0xFF) / 255,
-            opacity: 1
+    init(licenseManager: LicenseManager) {
+    self.licenseManager = licenseManager
+
+    if let saved = UserDefaults.standard.array(
+        forKey: "com.tiendat.develop.activePatchIDs"
+    ) as? [String] {
+        self.activePatchIDs = Set(
+            saved.compactMap { UUID(uuidString: $0) }
         )
     }
+
+    PatchProjectLibrary.bootstrap()
+    self.items = PatchProjectLibrary.load().filter {
+        self.isWorkerManagedPackage($0)
+    }
+    self.adminPatches = []
+
+    // Fetch only lightweight metadata at launch. Patch binaries are downloaded
+    // on demand after the user selects a patch.
+    Task { @MainActor [weak self] in
+        guard let self else { return }
+        await self.downloadPatchesFromGithub()
+        self.updateLoadIssues()
+        // Remote patch payloads are fetched only after explicit user selection.
+    }
 }
 
-// MARK: - QUẢN LÝ NHẠC NỀN
-@MainActor
-final class AudioManager: ObservableObject {
-    static let shared = AudioManager()
-    private var player: AVAudioPlayer?
-    private var remoteURL: URL?
-    private var remoteEnabled = true
-    private var remoteVolume: Float = 0.5
-    private var loadTask: Task<Void, Never>?
+    private func isWorkerManagedPackage(_ item: PatchLibraryItem) -> Bool {
+        item.packageURL.lastPathComponent.hasPrefix("RemoteRelease-")
+    }
 
-    @Published var isPlaying: Bool = UserDefaults.standard.bool(forKey: "background_music_enabled") {
-        didSet {
-            UserDefaults.standard.set(isPlaying, forKey: "background_music_enabled")
-            if isPlaying && remoteEnabled { play() } else { stop() }
+    private func isBundledLocalPackage(_ item: PatchLibraryItem) -> Bool {
+        item.packageURL.lastPathComponent.hasPrefix("Bundled-")
+    }
+
+    private func localBundledAdminPatches() -> [AdminPatch] {
+        items.compactMap { item in
+            guard isBundledLocalPackage(item), let project = item.project else { return nil }
+            let filename = item.packageURL.lastPathComponent.lowercased()
+            let name: String
+            if filename.contains("aimbody") { name = "AimBody" }
+            else if filename.contains("aimlock") { name = "AimLock" }
+            else if filename.contains("aimmagic") { name = "AimMagic" }
+            else if filename.contains("aimneck") { name = "AimNeck" }
+            else if filename.contains("nhetam") { name = "Nhẹ Tâm" }
+            else if filename.contains("dinhvi") { name = "Định vị súng" }
+            else { name = project.name }
+            let category = filename.contains("dinhvi") ? "location" : "aim"
+            return AdminPatch(id: item.id, name: name, target: "3105", category: category)
         }
     }
 
-    init() { }
-
-    func applyRemoteSettings(enabled: Bool, volume: Double, url: String?) {
-        remoteEnabled = enabled
-        remoteVolume = Float(min(1, max(0, volume)))
-        let nextURL = URL(string: url ?? "").flatMap { $0.scheme?.lowercased() == "https" ? $0 : nil }
-        let changedURL = remoteURL != nextURL
-        remoteURL = nextURL
-        player?.volume = remoteVolume
-        guard remoteEnabled else { stop(); return }
-        if isPlaying && (changedURL || player == nil) { play() }
+    private func normalizedRemotePatchName(_ raw: String) -> String {
+        let url = URL(fileURLWithPath: raw)
+        let stem = url.pathExtension.isEmpty ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+        return stem.folding(
+            options: [.caseInsensitive, .diacriticInsensitive],
+            locale: Locale(identifier: "en_US_POSIX")
+        ).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    func play() {
-        guard remoteEnabled else { return }
-        loadTask?.cancel()
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch { print("Lỗi cấu hình âm thanh: \\(error)") }
+    private func remotePatchKey(name: String, target: String) -> String {
+        "\(target)|\(normalizedRemotePatchName(name))"
+    }
 
-        if let url = remoteURL {
-            loadTask = Task { [weak self] in
+    private func remoteCacheFilename(name: String, target: String) -> String {
+        let key = remotePatchKey(name: name, target: target)
+        let digest = SHA256.hash(data: Data(key.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return "RemoteRelease-\(digest).\(target)"
+    }
+
+    private func cachedItem(for patch: AdminPatch) -> PatchLibraryItem? {
+        let filename = remoteCacheFilename(name: patch.name, target: patch.target)
+        if let item = items.first(where: { $0.packageURL.lastPathComponent == filename }) {
+            return item
+        }
+        // Backward compatibility with cache files created by older app versions.
+        return items.first(where: { $0.id == patch.id })
+    }
+
+    /// Resolve the local package using the same stable name+target key as apply/restore.
+    /// Admin UUIDs can change independently and are not the local package identity.
+    func localItem(for patch: AdminPatch) -> PatchLibraryItem? {
+        cachedItem(for: patch)
+    }
+
+    /// The receipt is authoritative if the app's persisted toggle state is stale.
+    func isPatchActive(_ patch: AdminPatch) -> Bool {
+        guard let item = cachedItem(for: patch) else { return false }
+        // A prepared journal can exist after an interrupted transaction. It is
+        // recoverable, but must not make the UI claim that the Patch is on.
+        return DevicePatchService.latestAppliedReceipt(projectID: item.id) != nil
+    }
+
+    private func hasActiveReceipt(_ item: PatchLibraryItem) -> Bool {
+        DevicePatchService.latestReceipt(projectID: item.id) != nil
+    }
+
+    /// Resolve a remote package by its exact Admin name and target, not by its
+    /// changing Worker UUID. This also supports password-protected packages.
+    func item(named package: String) -> PatchLibraryItem? {
+        let requestedURL = URL(fileURLWithPath: package)
+        let target = requestedURL.pathExtension
+        guard ["3105", "3106"].contains(target) else { return nil }
+        let requestedName = normalizedRemotePatchName(package)
+        guard let patch = adminPatches.first(where: {
+            $0.target == target && normalizedRemotePatchName($0.name) == requestedName
+        }) else { return nil }
+        return cachedItem(for: patch)
+    }
+
+    /// Stable internal UUID for GitHub manifest IDs such as "aimbody".
+    /// UUID-shaped IDs remain unchanged for backward compatibility.
+    private func internalPatchID(for remoteID: String) -> UUID? {
+        let normalized = remoteID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return nil }
+        if let uuid = UUID(uuidString: normalized) { return uuid }
+
+        let digest = SHA256.hash(data: Data(normalized.utf8))
+        var bytes = Array(digest.prefix(16))
+        // Mark as a name-based UUID (version 5 style) with RFC 4122 variant bits.
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    private func workerPatchList(target: String) async throws -> [WorkerPatch] {
+        var request = URLRequest(url: GitHubPatchConfig.manifestURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 25
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw NSError(domain: "GitHubPatch", code: status,
+                          userInfo: [NSLocalizedDescriptionKey: "Không tải được manifest GitHub (HTTP \(status))"])
+        }
+
+        let manifest = try JSONDecoder().decode(GitHubPatchManifest.self, from: data)
+        guard manifest.schema_version == 1,
+              manifest.app == "HAMD MEDIA" else {
+            throw NSError(domain: "GitHubPatch", code: 422,
+                          userInfo: [NSLocalizedDescriptionKey: "Manifest HAMD CLOUD không hợp lệ"])
+        }
+
+        return manifest.patches.filter { $0.enabled && $0.target == target }
+    }
+
+    private func downloadGitHubPatchData(_ metadata: WorkerPatch) async throws -> Data {
+        // Keep the existing device-bound License gate in Worker/Keychain.
+        try licenseManager.authorizeBundledPatch()
+        let url = try GitHubPatchConfig.fileURL(metadata.file)
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw NSError(domain: "GitHubPatch", code: status,
+                          userInfo: [NSLocalizedDescriptionKey: "Không tải được file Patch (HTTP \(status))"])
+        }
+        if let expected = metadata.sha256, !expected.isEmpty {
+            let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard actual.caseInsensitiveCompare(expected) == .orderedSame else {
+                throw NSError(domain: "GitHubPatch", code: 498,
+                              userInfo: [NSLocalizedDescriptionKey: "SHA-256 file Patch không khớp"])
+            }
+        }
+        _ = try PatchPackageCodec.inspect(data)
+        return data
+    }
+
+    private func workerPatchListResult(target: String) async -> Result<[WorkerPatch], Error> {
+        do {
+            return .success(try await workerPatchList(target: target))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func downloadPatchesFromGithub() async {
+        loadIssues = await downloadPatchesFromWorker()
+    }
+
+    /// Refresh the live GitHub catalog whenever the user opens the Features tab.
+    func refreshRemoteCatalog() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.downloadPatchesFromGithub()
+            self.updateLoadIssues()
+        }
+    }
+
+    /// Fetch the enabled patch metadata. Binary files are warmed in the background after this.
+    private func downloadPatchesFromWorker() async -> [String] {
+        var failures: [String] = []
+        var availablePatches: [AdminPatch] = []
+        var latestPatches: [UUID: WorkerPatch] = [:]
+        var seenRemoteNames = Set<String>()
+
+        // Fetch both target lists concurrently instead of waiting for 3105 then 3106.
+        async let list3105 = workerPatchListResult(target: "3105")
+        async let list3106 = workerPatchListResult(target: "3106")
+        let results: [(String, Result<[WorkerPatch], Error>)] = await [
+            ("3105", list3105),
+            ("3106", list3106)
+        ]
+
+        for (target, result) in results {
+            switch result {
+            case .success(let patches):
+                for patch in patches {
+                    guard patch.target == target,
+                          let patchUUID = internalPatchID(for: patch.id),
+                          !patch.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          !patch.file.isEmpty,
+                          patch.file.hasPrefix("patches/"),
+                          (patch.sha256 == nil || patch.sha256?.count == 64) else {
+                        failures.append("\(patch.name): metadata GitHub không hợp lệ")
+                        continue
+                    }
+                    // The first row for a name+target is authoritative. This also
+                    // prevents legacy duplicate Worker rows from creating two UI entries
+                    // that would point at the same name-based local cache.
+                    let nameKey = remotePatchKey(name: patch.name, target: patch.target)
+                    guard seenRemoteNames.insert(nameKey).inserted else { continue }
+                    latestPatches[patchUUID] = patch
+                    let rawCategory = (patch.category ?? "legacy").lowercased()
+                    let category = rawCategory == "dinh-vi" ? "location" : rawCategory
+                    availablePatches.append(
+                        AdminPatch(id: patchUUID, name: patch.name, target: patch.target, category: category)
+                    )
+                }
+            case .failure(let error):
+                failures.append("GitHub Patch \(target): \(error.localizedDescription)")
+                log("patch: GitHub manifest failed target=\(target): \(error)")
+            }
+        }
+
+        workerPatchesByID = latestPatches
+
+        adminPatches = availablePatches.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+
+        // Refresh the on-device cache from the authoritative GitHub manifest.
+        // Existing active packages are protected by startBackgroundPatchPrefetch().
+        startBackgroundPatchPrefetch()
+        return failures
+    }
+
+    /// Warm the local cache after the lightweight Admin list is loaded.
+    /// This runs in the background and never holds the UI's busy state.
+    private func startBackgroundPatchPrefetch() {
+        guard licenseManager.isLicensed, !adminPatches.isEmpty else { return }
+        prefetchTask?.cancel()
+        prefetchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            for patch in self.adminPatches {
+                if Task.isCancelled { break }
+                guard let metadata = self.workerPatchesByID[patch.id] else { continue }
+
+                if let cached = self.cachedItem(for: patch),
+                   let data = try? PatchProjectLibrary.readPackage(at: cached.packageURL) {
+                    let hash = SHA256.hash(data: data)
+                        .map { String(format: "%02x", $0) }.joined()
+                    if (metadata.sha256 == nil || metadata.sha256?.isEmpty == true ||
+                        hash.caseInsensitiveCompare(metadata.sha256 ?? "") == .orderedSame),
+                       (try? PatchPackageCodec.inspect(data)) != nil {
+                        // Migrate an older UUID-named cache to the stable name-based path.
+                        let destination = try? PatchProjectLibrary.packageRootURL()
+                            .appendingPathComponent(self.remoteCacheFilename(name: patch.name, target: patch.target))
+                        if let destination,
+                           cached.packageURL.lastPathComponent != destination.lastPathComponent,
+                           !self.hasActiveReceipt(cached) {
+                            try? FileManager.default.moveItem(at: cached.packageURL, to: destination)
+                            self.reload()
+                        }
+                        continue
+                    }
+                    // Never replace bytes while their package identity owns an active
+                    // restore receipt. Keep the old package intact until it is restored.
+                    if self.hasActiveReceipt(cached) {
+                        log("patch: defer same-name update until restore: \(patch.name)")
+                        continue
+                    }
+                }
+
+                self.prefetchingPatchID = patch.id
                 do {
-                    let (data, response) = try await URLSession.shared.data(from: url)
-                    guard let self, !Task.isCancelled,
-                          (response as? HTTPURLResponse)?.statusCode == 200 else { return }
-                    let audio = try AVAudioPlayer(data: data)
-                    audio.numberOfLoops = -1
-                    audio.volume = self.remoteVolume
-                    audio.prepareToPlay()
-                    self.player?.stop()
-                    self.player = audio
-                    audio.play()
+                    let data = try await self.downloadGitHubPatchData(metadata)
+                    if Task.isCancelled { break }
+                    let root = try PatchProjectLibrary.packageRootURL()
+                    let destination = root.appendingPathComponent(
+                        self.remoteCacheFilename(name: patch.name, target: patch.target)
+                    )
+                    let sealed = try PatchKeyStore.sealRemotePackage(data)
+                    try sealed.write(to: destination, options: [.atomic, .completeFileProtection])
+                    log("patch: background prefetch complete \(patch.name), bytes=\(data.count)")
+                    self.reload()
+                    if self.prioritizedPrefetchPatchID == patch.id {
+                        break
+                    }
                 } catch {
-                    print("Không tải được nhạc nền từ máy chủ: \\(error)")
+                    if !Task.isCancelled {
+                        log("patch: background prefetch skipped \(patch.name): \(error)")
+                    }
+                    if self.prioritizedPrefetchPatchID == patch.id {
+                        break
+                    }
+                }
+                self.prefetchingPatchID = nil
+            }
+            self.prefetchingPatchID = nil
+            self.prefetchTask = nil
+        }
+    }
+
+    /// Download the selected patch only, verify its SHA-256, then apply it.
+    func applyAdminPatch(_ patch: AdminPatch) {
+        guard !isBusy else { return }
+
+        guard let metadata = workerPatchesByID[patch.id] else {
+            // Bundled local package: no Worker manifest entry is expected.
+            if let localItem = items.first(where: {
+                $0.id == patch.id && isBundledLocalPackage($0)
+            }) {
+                applyPatch(localItem)
+                return
+            }
+            alert = PatchStoreAlert(
+                titleKey: "common.failed",
+                messageKey: "patch.apply_failed"
+            )
+            return
+        }
+
+        if let cachedItem = cachedItem(for: patch),
+           let cachedData = try? PatchProjectLibrary.readPackage(at: cachedItem.packageURL) {
+            let cachedHash = SHA256.hash(data: cachedData)
+                .map { String(format: "%02x", $0) }.joined()
+            if (metadata.sha256 == nil || metadata.sha256?.isEmpty == true ||
+                cachedHash.caseInsensitiveCompare(metadata.sha256 ?? "") == .orderedSame),
+               (try? PatchPackageCodec.inspect(cachedData)) != nil {
+                applyPatch(cachedItem)
+                return
+            }
+            if hasActiveReceipt(cachedItem) {
+                alert = PatchStoreAlert(titleKey: "common.failed", messageKey: "patch.apply_failed")
+                log("patch: cannot replace same-name package while its old version is active: \(patch.name)")
+                return
+            }
+        }
+
+        // If this exact patch is currently being prefetched, let that download
+        // finish instead of starting a second copy of the same transfer.
+        if prefetchingPatchID == patch.id, let runningPrefetch = prefetchTask {
+            prioritizedPrefetchPatchID = patch.id
+            isBusy = true
+            Task { @MainActor [weak self] in
+                await runningPrefetch.value
+                guard let self else { return }
+                self.isBusy = false
+                self.prioritizedPrefetchPatchID = nil
+                self.reload()
+                if let ready = self.cachedItem(for: patch) {
+                    self.applyPatch(ready)
+                } else {
+                    self.isBusy = true
+                    self.downloadAndApplyAdminPatch(patch, metadata: metadata)
                 }
             }
             return
         }
 
-        guard let url = Bundle.main.url(forResource: "background_music", withExtension: "mp3") else { return }
-        do {
-            player = try AVAudioPlayer(contentsOf: url)
-            player?.numberOfLoops = -1
-            player?.volume = remoteVolume
-            player?.play()
-        } catch { print("Lỗi phát nhạc: \\(error)") }
+        // Prioritize the tapped patch over the remaining background queue.
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        isBusy = true
+        downloadAndApplyAdminPatch(patch, metadata: metadata)
     }
 
-    func stop() {
-        loadTask?.cancel()
-        player?.stop()
-    }
-}
-
-// MARK: - CẤU HÌNH TABBAR
-private func configureTabBarAppearance(theme: RemoteThemeConfig = RemoteThemeConfig()) {
-    func uiColor(_ hex: String?, fallback: UIColor) -> UIColor {
-        let raw = (hex ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        guard let value = UInt64(raw, radix: 16), raw.count == 6 else { return fallback }
-        return UIColor(
-            red: CGFloat((value >> 16) & 0xFF) / 255,
-            green: CGFloat((value >> 8) & 0xFF) / 255,
-            blue: CGFloat(value & 0xFF) / 255,
-            alpha: 1
-        )
-    }
-    let appearance = UITabBarAppearance()
-    appearance.configureWithOpaqueBackground()
-    appearance.backgroundColor = uiColor(theme.tabBarColor ?? theme.backgroundColor, fallback: .black)
-    appearance.shadowColor = uiColor(theme.tabBarBorderColor, fallback: UIColor.white.withAlphaComponent(0.12))
-    let itemAppearance = UITabBarItemAppearance()
-    let normalText = uiColor(theme.secondaryTextColor, fallback: UIColor.white.withAlphaComponent(0.5))
-    let selectedText = uiColor(theme.primaryTextColor, fallback: .white)
-    itemAppearance.normal.iconColor = normalText
-    itemAppearance.normal.titleTextAttributes = [.foregroundColor: normalText]
-    itemAppearance.selected.iconColor = selectedText
-    itemAppearance.selected.titleTextAttributes = [.foregroundColor: selectedText]
-    appearance.stackedLayoutAppearance = itemAppearance
-    appearance.inlineLayoutAppearance = itemAppearance
-    appearance.compactInlineLayoutAppearance = itemAppearance
-    UITabBar.appearance().standardAppearance = appearance
-    if #available(iOS 15.0, *) { UITabBar.appearance().scrollEdgeAppearance = appearance }
-}
-
-func loadImageFromBundle(named name: String) -> Image {
-    if let url = Bundle.main.url(forResource: name, withExtension: "jpg"), let uiImage = UIImage(contentsOfFile: url.path) { return Image(uiImage: uiImage) }
-    if let url = Bundle.main.url(forResource: name, withExtension: "JPG"), let uiImage = UIImage(contentsOfFile: url.path) { return Image(uiImage: uiImage) }
-    if let uiImage = UIImage(named: name) { return Image(uiImage: uiImage) }
-    return Image(systemName: "photo")
-}
-
-// MARK: - CONTENT VIEW
-struct ContentView: View {
-    @EnvironmentObject private var licenseManager: LicenseManager
-
-    var body: some View {
-        LicensedContentView(licenseManager: licenseManager)
-    }
-}
-
-// MARK: - MAIN CONTENT VIEW (3 TAB TIẾN ĐẠT)
-private struct LicensedContentView: View {
-    @EnvironmentObject private var appState: AppState
-    @ObservedObject private var remoteTheme = RemoteAppTheme.shared
-    @ObservedObject private var licenseManager: LicenseManager
-
-    @StateObject private var patchStore: PatchProjectStore
-    @State private var selectedTab = 0
-
-    init(licenseManager: LicenseManager) {
-        _licenseManager = ObservedObject(wrappedValue: licenseManager)
-        _patchStore = StateObject(
-            wrappedValue: PatchProjectStore(
-                licenseManager: licenseManager
-            )
-        )
-    }
-
-    var body: some View {
-        TabView(selection: $selectedTab) {
-            HomeView(licenseManager: licenseManager, patchStore: patchStore)
-                .tabItem {
-                    Label(remoteTheme.config.tabHome ?? "Trang chủ", systemImage: "house")
-                }
-                .tag(0)
-
-            FeaturesView(patchStore: patchStore)
-                .tabItem {
-                    Label(remoteTheme.config.tabFeatures ?? "Tính năng", systemImage: "square.grid.2x2")
-                }
-                .tag(1)
-
-            SettingsView()
-                .tabItem {
-                    Label(remoteTheme.config.tabSettings ?? "Cài đặt", systemImage: "gearshape")
-                }
-                .tag(2)
-        }
-        .accentColor(Color(remoteHex: remoteTheme.config.accent))
-        .preferredColorScheme(.dark)
-        .toolbarBackground(.visible, for: .tabBar)
-        .toolbarBackground(Color(remoteHex: remoteTheme.config.tabBarColor ?? remoteTheme.config.backgroundColor ?? "#000000"), for: .tabBar)
-        .onChange(of: selectedTab) { _ in
-            refreshPatchesIfNeeded()
-        }
-        .onAppear {
-            configureTabBarAppearance(theme: remoteTheme.config)
-            appState.detectSupport()
-        }
-        .onChange(of: remoteTheme.config.tabBarColor) { _ in
-            configureTabBarAppearance(theme: remoteTheme.config)
-        }
-        .onChange(of: remoteTheme.config.tabBarBorderColor) { _ in
-            configureTabBarAppearance(theme: remoteTheme.config)
-        }
-        .onChange(of: remoteTheme.config.primaryTextColor) { _ in
-            configureTabBarAppearance(theme: remoteTheme.config)
-        }
-        .onChange(of: remoteTheme.config.secondaryTextColor) { _ in
-            configureTabBarAppearance(theme: remoteTheme.config)
-        }
-        .sheet(
-            item: $patchStore.passwordRequest,
-            onDismiss: patchStore.cancelUnlock
-        ) { _ in
-            PatchUnlockPrompt(store: patchStore)
-        }
-    }
-
-    /// Keep the tab-change observer small to avoid expensive SwiftUI type-checking.
-    private func refreshPatchesIfNeeded() {
-        guard selectedTab == 1 else { return }
-        patchStore.refreshRemoteCatalog()
-    }
-}
-
-// MARK: - TRANG CHỦ
-struct HomeView: View {
-    @EnvironmentObject private var appState: AppState
-    @ObservedObject var licenseManager: LicenseManager
-    @ObservedObject private var remoteTheme = RemoteAppTheme.shared
-    @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject var patchStore: PatchProjectStore
-    @State private var showCleaner = false
-    @State private var showUnlock = false // Đã thêm biến này
-
-    private var homeComponentOrder: [String] {
-        let defaults = ["status", "launch", "clean", "footer"]
-        let allowed = Set(defaults)
-        let configured = (remoteTheme.config.order ?? defaults).filter { allowed.contains($0) }
-        return configured + defaults.filter { !configured.contains($0) }
-    }
-
-    var body: some View {
-        ZStack {
-            Color(remoteHex: remoteTheme.config.backgroundColor ?? "#000000").ignoresSafeArea()
-            GeometryReader { proxy in
-                Group {
-                    if let raw = remoteTheme.config.homeBackgroundURL ?? remoteTheme.config.backgroundURL,
-                       let url = URL(string: raw), url.scheme?.lowercased() == "https" {
-                        if (remoteTheme.config.homeBackgroundType ?? remoteTheme.config.backgroundType) == "video" {
-                            ZStack {
-                                loadImageFromBundle(named: "background_home").resizable().scaledToFill()
-                                LoopingBackgroundVideo(url: playableThemeVideoURL(url))
-                            }
-                        } else {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                loadImageFromBundle(named: "background_home").resizable().scaledToFill()
-                            }
-                        }
-                    } else {
-                        loadImageFromBundle(named: "background_home").resizable().scaledToFill()
-                    }
-                }
-                .frame(width: proxy.size.width, height: proxy.size.height).clipped()
-            }.ignoresSafeArea()
-            Color(remoteHex: remoteTheme.config.backgroundOverlayColor ?? "#000000").opacity(min(0.95, max(0, remoteTheme.config.overlay ?? 0.2))).ignoresSafeArea()
-
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: CGFloat(min(40, max(4, remoteTheme.config.sectionSpacing ?? 18)))) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(remoteTheme.config.title ?? "HAMD MEDIA").font(.system(size: 25, weight: .black, design: .rounded)).tracking(3).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                            Text(remoteTheme.config.subtitle ?? "PATCH CONTROL CENTER").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.7).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.8))
-                        }
-                        Spacer()
-                    }
-                    if remoteTheme.config.announcementEnabled == true,
-                       let announcement = remoteTheme.config.announcement?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !announcement.isEmpty {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "megaphone.fill")
-                                .foregroundStyle(Color(remoteHex: remoteTheme.config.iconColor ?? remoteTheme.config.accent))
-                            Text(announcement)
-                                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                .foregroundStyle(remotePrimaryText(remoteTheme.config))                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(12)
-                        .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(remoteHex: remoteTheme.config.accent).opacity(0.5), lineWidth: 0.8))
-                    }
-                    
-                    // NÚT UNLOCK KERNEL
-                    if appState.needsUnlock {
-                        Button {
-                            showUnlock = true
-                        } label: {
-                            HStack {
-                                Image(systemName: "lock.open.fill").font(.title3)
-                                Text("MỞ KHÓA SANDBOX (KERNEL)").font(.system(size: 13, weight: .black, design: .rounded)).tracking(1)
-                            }
-                             .foregroundStyle(Color(remoteHex: remoteTheme.config.buttonTextColor ?? "#000000"))
-                            .frame(maxWidth: .infinity, minHeight: 52)
-                             .background(Color(remoteHex: remoteTheme.config.buttonColor ?? "#22c55e"), in: remoteButtonShape(remoteTheme.config))
-                            .shadow(color: .green.opacity(0.5), radius: 10, x: 0, y: 5)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    ForEach(homeComponentOrder, id: \.self) { key in
-                        homeComponent(key)
-                    }
-                }
-                .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 28)
-            }
-        }
-        .sheet(isPresented: $showCleaner) { CleanerView() }
-        .sheet(isPresented: $showUnlock) {
-            NavigationStack {
-                UnlockView()
-            }
-        }
-        .onChange(of: scenePhase) { _ in
-            guard scenePhase == .active else { return }
-        }
-    }
-
-    @ViewBuilder
-    private func homeComponent(_ key: String) -> some View {
-        switch key {
-        case "status":
-            if remoteTheme.config.showDeviceStatus != false {
-                VStack(spacing: 0) {
-                    Label("DEVICE STATUS", systemImage: "shield.lefthalf.filled")
-                        .font(.system(size: 12, weight: .black, design: .rounded))
-                        .tracking(1.4).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    statusRow(icon: "apple.logo", title: "iOS", value: AppInfo.osVersion)
-                    statusRow(icon: "iphone", title: "Device", value: AppInfo.displayMachineName)
-                    statusRow(icon: "checkmark.seal.fill", title: "Support", value: appState.isSupported ? "SUPPORTED" : "UNSUPPORTED", color: appState.isSupported ? .green : .red)
-                    statusRow(icon: "key.fill", title: "License Key", value: licenseManager.isLicensed ? "ĐANG HOẠT ĐỘNG" : licenseManager.licenseStatus, color: licenseManager.isLicensed ? .green : .red)
-                    statusRow(icon: "calendar", title: "Hạn sử dụng", value: licenseExpiryText, color: licenseManager.expiresAt.map { $0 > Date() ? .white : .red } ?? .green)
-                }
-                .padding(remoteCardPadding(remoteTheme.config))
-                .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-                .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-            }
-        case "launch":
-            if remoteTheme.config.showLaunchGame != false {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("LAUNCH GAME", systemImage: "arrow.up.forward.app.fill")
-                        .font(.system(size: 12, weight: .black, design: .rounded))
-                        .tracking(1.4).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                    Button { openGame(scheme: remoteTheme.config.gameURLScheme ?? "freefirevn") } label: {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Image(systemName: "arrow.up.right.square.fill")
-                                .font(.system(size: 18, weight: .bold)).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                            Text(remoteTheme.config.gameTitle ?? "Free Fire VN")
-                                .font(.system(size: 13, weight: .black, design: .rounded)).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                            Text(remoteTheme.config.gameBundleLabel ?? "com.garena.ffvn")
-                                .font(.system(size: 10, weight: .medium, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.5))
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading).padding(.horizontal, 14)
-                        .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-                        .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                    }.buttonStyle(.plain)
-                }
-            }
-        case "clean":
-            if remoteTheme.config.showCleaner != false {
-                Button { showCleaner = true } label: {
-                    Label("Clean Cache & Temp", systemImage: "trash.slash.fill")
-                        .font(.system(size: 13, weight: .black, design: .rounded)).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-                        .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                }.buttonStyle(.plain)
-            }
-        case "footer":
-            if remoteTheme.config.showSystemFooter != false {
-                VStack(spacing: 10) {
-                    HStack(spacing: 10) {
-                        Circle().fill(.green).frame(width: 9, height: 9).shadow(color: .green, radius: 6)
-                        Text("SISTEMA PRONTO").font(.system(size: 10, weight: .black, design: .rounded)).tracking(1.2).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.72))
-                        Spacer()
-                        Text("HAMD MEDIA • ULTRA VIP").font(.system(size: 9, weight: .bold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.8))
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 13)
-                    .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-                    .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                    Text("Developed by HAMD MEDIA").font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.72))
-                    Text("Zalo HAMD MEDIA").font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.85))
-                    Button { UIApplication.shared.open(URL(string: "https://zalo.me/0358648824")!) } label: {
-                        Label("Zalo", systemImage: "paperplane.fill").font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                            .padding(.horizontal, 12).padding(.vertical, 9).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-                            .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                    }.buttonStyle(.plain)
-                }
-                .padding(.top, 4).padding(.bottom, 8)
-            }
-        default:
-            EmptyView()
-        }
-    }
-
-    private var licenseExpiryText: String {
-        guard licenseManager.isLicensed else { return "Chưa xác thực" }
-        guard let expiry = licenseManager.expiresAt else { return "Vĩnh viễn" }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "vi_VN")
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: expiry)
-    }
-
-    private func statusRow(icon: String, title: String, value: String, color: Color = .white) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 17, weight: .bold)).foregroundStyle(color).frame(width: 24)
-            Text(title).font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.58))
-            Spacer()
-            Text(value).font(.system(size: 14, weight: .black, design: .rounded)).foregroundStyle(remotePrimaryText(remoteTheme.config))
-        }.padding(.top, 14)
-    }
-
-    private func openGame(scheme: String) {
-        guard let url = URL(string: "\(scheme)://") else { return }
-        UIApplication.shared.open(url, options: [:])
-    }
-}
-
-// MARK: - TRANG CHỨC NĂNG
-struct FeaturesView: View {
-    @EnvironmentObject private var licenseManager: LicenseManager
-    @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject private var remoteTheme = RemoteAppTheme.shared
-    @ObservedObject var patchStore: PatchProjectStore
-
-    private var themeCardOpacity: Double {
-        min(0.5, max(0.05, remoteTheme.config.cardOpacity ?? 0.1))
-    }
-
-    private var themeAccent: Color {
-        Color(remoteHex: remoteTheme.config.accent)
-    }
-    @State private var currentScreen = 0
-    @State private var selectedCategory: PatchCategory = .aim
-
-    private enum PatchCategory: String, CaseIterable {
-        case aim = "AIM"
-        case mod = "MOD"
-        case location = "ĐỊNH VỊ"
-
-        var title: String { rawValue }
-        var icon: String {
-            switch self {
-            case .aim: return "scope"
-            case .mod: return "slider.horizontal.3"
-            case .location: return "location.fill"
-            }
-        }
-    }
-
-    private func category(for patch: AdminPatch) -> PatchCategory {
-        switch patch.category.lowercased() {
-        case "aim": return .aim
-        case "mod": return .mod
-        case "location", "định vị", "dinh vi", "dinh-vi": return .location
-        default: break // Patch cũ: tiếp tục phân loại theo tên để không đổi vị trí hiển thị.
-        }
-
-        let name = patch.name.folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: Locale(identifier: "vi_VN")
-        ).lowercased().replacingOccurrences(of: "đ", with: "d")
-
-        // Chỉ hai patch ĐV Nhân Vật và ĐV Súng thuộc mục ĐỊNH VỊ.
-        if name.contains("dv nhan vat") || name.contains("dv sung") {
-            return .location
-        }
-
-        // Nhe Anten và Neck Anten là patch AIM, không phải MOD.
-        if ["aim", "aimbot", "headshot", "aimlock", "tam", "body", "anten", "neck"].contains(where: { name.contains($0) }) {
-            return .aim
-        }
-
-        return .mod
-    }
-
-    private func displayPatchName(_ patch: AdminPatch) -> String {
-        if let custom = remoteTheme.config.patchNames?[patch.id.uuidString.lowercased()],
-           !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return custom.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let name = patch.name
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        for suffix in [".3105", ".3106"] where trimmed.lowercased().hasSuffix(suffix) {
-            return String(trimmed.dropLast(suffix.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return trimmed
-    }
-
-    var body: some View {
-        ZStack {
-            Color(remoteHex: remoteTheme.config.backgroundColor ?? "#000000").ignoresSafeArea()
-            GeometryReader { proxy in
-                Group {
-                    if let raw = remoteTheme.config.featuresBackgroundURL ?? remoteTheme.config.homeBackgroundURL ?? remoteTheme.config.backgroundURL,
-                       let url = URL(string: raw), url.scheme?.lowercased() == "https" {
-                        if (remoteTheme.config.featuresBackgroundType ?? remoteTheme.config.homeBackgroundType ?? remoteTheme.config.backgroundType) == "video" {
-                            ZStack {
-                                loadImageFromBundle(named: "background_features").resizable().scaledToFill()
-                                LoopingBackgroundVideo(url: playableThemeVideoURL(url))
-                            }
-                        } else {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                loadImageFromBundle(named: "background_features").resizable().scaledToFill()
-                            }
-                        }
-                    } else {
-                        loadImageFromBundle(named: "background_features").resizable().scaledToFill()
-                    }
-                }
-                .frame(width: proxy.size.width, height: proxy.size.height).clipped()
-            }.ignoresSafeArea()
-                .overlay(Color(remoteHex: remoteTheme.config.backgroundOverlayColor ?? "#000000").opacity(min(0.95, max(0, remoteTheme.config.overlay ?? 0.4))))
-
-            VStack(spacing: 0) {
-                if currentScreen > 0 {
-                    HStack {
-                        Button { withAnimation { currentScreen -= 1 } } label: {
-                            HStack(spacing: 6) { Image(systemName: "chevron.left"); Text(currentScreen == 1 ? "Chức năng" : "Danh mục") }
-                                .font(.system(size: 16, weight: .bold)).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                        }
-                        Spacer()
-                        Text(currentScreen == 1 ? "Free Fire VN" : "\(remoteTheme.config.patchTitle ?? "PATCH") · \(selectedCategory.title)")
-                            .font(.headline).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                        Spacer()
-                        Image(systemName: "chevron.left").opacity(0)
-                    }.padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 20)
-                }
-
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: CGFloat(min(40, max(4, remoteTheme.config.sectionSpacing ?? 16)))) {
-                        if currentScreen == 0 {
-                            if remoteTheme.config.showGameCard != false {
-                            Button { withAnimation { currentScreen = 1 } } label: {
-                                HStack {
-                                    Image(systemName: "flame.fill").font(.title2).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                                    VStack(alignment: .leading) { Text(remoteTheme.config.gameTitle ?? "Free Fire VN").font(.headline).foregroundStyle(remotePrimaryText(remoteTheme.config)); Text(remoteTheme.config.gameBundleLabel ?? "com.garena.ffvn").font(.caption).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.7)) }
-                                    Spacer()
-                                    Image(systemName: "chevron.right").foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.5))
-                                }
-                                .padding(remoteCardPadding(remoteTheme.config)).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config)).overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                            }.buttonStyle(.plain)
-                            }
-
-                        } else if currentScreen == 1 {
-                            HStack(spacing: 10) {
-                                if remoteTheme.config.showAimCategory != false {
-                                menuButton(title: "AIM", subtitle: remoteTheme.config.patchAimNote ?? "", icon: "scope") {
-                                    selectedCategory = .aim
-                                    withAnimation { currentScreen = 2 }
-                                }
-                                }
-                                if remoteTheme.config.showModCategory != false {
-                                menuButton(title: "MOD", subtitle: remoteTheme.config.patchModNote ?? "", icon: "puzzlepiece.extension") {
-                                    selectedCategory = .mod
-                                    withAnimation { currentScreen = 2 }
-                                }
-                                }
-                                if remoteTheme.config.showLocationCategory != false {
-                                menuButton(title: "ĐỊNH VỊ", subtitle: remoteTheme.config.patchLocationNote ?? "", icon: "mappin.and.ellipse") {
-                                    selectedCategory = .location
-                                    withAnimation { currentScreen = 2 }
-                                }
-                                }
-                            }
-                        } else if currentScreen == 2 {
-                            if selectedCategory == .location {
-                                patchList()
-                            } else {
-                                patchList()
-                            }
-                        }
-                    }.padding(.horizontal, 18).padding(.bottom, 20)
-                }
-            }
-        }
-        // Custom Binding đánh chặn thông báo thành công
-        .alert(item: Binding(
-            get: {
-                if patchStore.alert?.titleKey == "common.done" {
-                    return nil // Trả về nil để SwiftUI không hiển thị popup
-                }
-                return patchStore.alert
-            },
-            set: { patchStore.alert = $0 }
-        )) { alert in
-            Alert(
-                title: Text("Lỗi"),
-                message: Text(alert.message(language: .vietnamese)),
-                dismissButton: .default(Text("OK")) { patchStore.alert = nil }
-            )
-        }
-    }
-
-    private func categoryButton(_ category: PatchCategory) -> some View {
-        let count = patchStore.adminPatches.filter { self.category(for: $0) == category }.count
-        return Button {
-            selectedCategory = category
-            withAnimation { currentScreen = 2 }
-        } label: {
-            HStack(spacing: 14) {
-                Image(systemName: category.icon)
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(Color(remoteHex: remoteTheme.config.iconColor ?? remoteTheme.config.accent))
-                    .frame(width: 48, height: 48)
-                    .background(Color(remoteHex: remoteTheme.config.iconColor ?? remoteTheme.config.accent).opacity(0.18), in: remoteCardShape(remoteTheme.config))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(category.title)
-                        .font(.system(size: 17, weight: .black, design: .rounded))
-                        .foregroundStyle(remotePrimaryText(remoteTheme.config))
-                    Text("\(count) PATCH")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.65))
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.65))
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity)
-            .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-            .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func menuButton(title: String, subtitle: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 9) {
-                Image(systemName: icon).font(.system(size: 30)).foregroundStyle(Color(remoteHex: remoteTheme.config.iconColor ?? remoteTheme.config.accent))
-                Text(title).font(.headline).foregroundStyle(remotePrimaryText(remoteTheme.config))
-                if !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(subtitle)                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.72))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 4)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 120)
-            .padding(.horizontal, 4)
-            .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-            .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-        }.buttonStyle(.plain)
-    }
-
-    private func patchList() -> some View {
-        VStack(spacing: 10) {
-            if patchStore.isBusy && patchStore.adminPatches.isEmpty {
-                ProgressView("Đang tải danh sách Patch…")
-                    .tint(Color(remoteHex: remoteTheme.config.accent))
-                    .foregroundStyle(remotePrimaryText(remoteTheme.config))
-                    .padding(.vertical, 24)
-            } else if patchStore.adminPatches.isEmpty {
-                Text("Chưa có Patch đang bật trên Admin")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.75))
-                    .padding(.vertical, 24)
-            } else {
-                let filteredPatches = patchStore.adminPatches.filter {
-                    category(for: $0) == selectedCategory
-                }
-                if filteredPatches.isEmpty {
-                    Text("Chưa có Patch thuộc mục này")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.75))
-                        .padding(.vertical, 24)
-                } else {
-                    ForEach(Array(filteredPatches.enumerated()), id: \.element.id) { index, patch in
-                        let displayName = displayPatchName(patch)
-                        patchRow(patch: patch, displayName: displayName)
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                Circle().fill(patchStore.isBusy ? .orange : (patchStore.activePatchIDs.isEmpty ? .white.opacity(0.5) : .green)).frame(width: 7, height: 7)
-                Text(patchStore.isBusy ? "PROCESSING PATCH…" : (patchStore.activePatchIDs.isEmpty ? "READY -- SELECT A PATCH" : "PATCH APPLIED")).font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.85))
-            }.padding(.horizontal, 14).padding(.vertical, 12).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config)).overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config))).padding(.top, 10)
-        }
-    }
-
-    private func patchRow(patch: AdminPatch, displayName: String) -> some View {
-        let item = patchStore.localItem(for: patch)
-        let isEnabled = patchStore.isPatchActive(patch)
-
-        return HStack(spacing: 12) {
-            Image(systemName: "scope")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(Color(remoteHex: remoteTheme.config.iconColor ?? remoteTheme.config.accent))
-                .frame(width: 40, height: 40)
-                .background(Color(remoteHex: remoteTheme.config.iconColor ?? remoteTheme.config.accent).opacity(0.16), in: remoteCardShape(remoteTheme.config))
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(displayName)
-                    .font(.system(size: 16, weight: .black, design: .rounded))
-                    .foregroundStyle(Color(remoteHex: remoteTheme.config.primaryTextColor ?? "#ffffff"))
-                if item == nil {
-                    Text("Chưa tải được gói Patch")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.red.opacity(0.9))
-                }
-            }
-
-            Spacer()
-
-            Button {
-                guard !patchStore.isBusy else { return }
-                if isEnabled, let item {
-                    patchStore.restorePatch(item)
-                } else {
-                    patchStore.applyAdminPatch(patch)
-                }
-            } label: {
-                ZStack {
-                    Capsule()
-                        .fill(Color(remoteHex: isEnabled
-                            ? (remoteTheme.config.patchOnTrackColor ?? remoteTheme.config.accent)
-                            : (remoteTheme.config.patchOffTrackColor ?? "#ffffff"))
-                            .opacity(isEnabled ? 1 : 0.2))
-                        .frame(
-                            width: CGFloat(min(90, max(42, remoteTheme.config.patchSwitchWidth ?? 50))),
-                            height: CGFloat(min(48, max(24, remoteTheme.config.patchSwitchHeight ?? 30)))
-                        )
-                    Circle()
-                        .fill(Color(remoteHex: isEnabled
-                            ? (remoteTheme.config.patchOnKnobColor ?? "#000000")
-                            : (remoteTheme.config.patchOffKnobColor ?? "#ffffff")))
-                        .frame(
-                            width: CGFloat(min(38, max(18, (remoteTheme.config.patchSwitchHeight ?? 30) - 6))),
-                            height: CGFloat(min(38, max(18, (remoteTheme.config.patchSwitchHeight ?? 30) - 6)))
-                        )
-                        .offset(x: isEnabled
-                            ? CGFloat(min(20, max(8, ((remoteTheme.config.patchSwitchWidth ?? 50) - (remoteTheme.config.patchSwitchHeight ?? 30)) / 2)))
-                            : -CGFloat(min(20, max(8, ((remoteTheme.config.patchSwitchWidth ?? 50) - (remoteTheme.config.patchSwitchHeight ?? 30)) / 2))))
-                        .shadow(radius: 2)
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(patchStore.isBusy)
-        }
-        .padding(.horizontal, remoteCardPadding(remoteTheme.config))
-        .padding(.vertical, max(6, remoteCardPadding(remoteTheme.config) * 0.75))
-        .background(
-            remoteCardFill(remoteTheme.config),
-            in: remoteCardShape(remoteTheme.config)
-        )
-        .overlay(
-            remoteCardShape(remoteTheme.config)
-                .stroke(
-                    remoteCardBorder(remoteTheme.config),
-                    lineWidth: remoteCardBorderWidth(remoteTheme.config)
+    private func downloadAndApplyAdminPatch(_ patch: AdminPatch, metadata: WorkerPatch) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let rootURL = try PatchProjectLibrary.packageRootURL()
+                let destination = rootURL.appendingPathComponent(
+                    self.remoteCacheFilename(name: patch.name, target: patch.target)
                 )
-        )
-        .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-        .opacity(patchStore.isBusy ? 0.5 : 1)
-    }
 
+                let packageData = try await self.downloadGitHubPatchData(metadata)
+                let actualHash = SHA256.hash(data: packageData)
+                    .map { String(format: "%02x", $0) }.joined()
 
-}
+                let sealedPackage = try PatchKeyStore.sealRemotePackage(packageData)
+                try sealedPackage.write(
+                    to: destination,
+                    options: [.atomic, .completeFileProtection]
+                )
+                log("patch: downloaded selected Admin patch \(patch.name), sha256=\(actualHash)")
 
-// MARK: - CÀI ĐẶT
-struct SettingsView: View {
-    @EnvironmentObject private var appState: AppState
-    @ObservedObject private var remoteTheme = RemoteAppTheme.shared
-    @ObservedObject private var audioManager = AudioManager.shared
-    @ObservedObject private var appLog = AppLog.shared
-    @State private var showDiag = false
-    @State private var showLogs = false
-    @State private var showUnlock = false
-
-    var body: some View {
-        ZStack {
-            Color(remoteHex: remoteTheme.config.backgroundColor ?? "#000000").ignoresSafeArea()
-            GeometryReader { proxy in
-                Group {
-                    if let raw = remoteTheme.config.settingsBackgroundURL,
-                       let url = URL(string: raw), url.scheme?.lowercased() == "https" {
-                        if remoteTheme.config.settingsBackgroundType == "video" {
-                            ZStack {
-                                loadImageFromBundle(named: "background_settings").resizable().scaledToFill()
-                                LoopingBackgroundVideo(url: playableThemeVideoURL(url))
-                            }
-                        } else {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                loadImageFromBundle(named: "background_settings").resizable().scaledToFill()
-                            }
-                        }
-                    } else {
-                        loadImageFromBundle(named: "background_settings").resizable().scaledToFill()
-                    }
-                }
-                .frame(width: proxy.size.width, height: proxy.size.height).clipped()
-            }.ignoresSafeArea().overlay(Color(remoteHex: remoteTheme.config.backgroundOverlayColor ?? "#000000").opacity(min(0.95, max(0, remoteTheme.config.overlay ?? 0.5))))
-            
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: CGFloat(min(40, max(4, remoteTheme.config.sectionSpacing ?? 24)))) {
-                    HStack(spacing: 16) {
-                        Image(systemName: "app.fill").font(.system(size: 30)).foregroundStyle(remotePrimaryText(remoteTheme.config)).frame(width: 60, height: 60).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config)).overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                        VStack(alignment: .leading) { Text("HAMD MEDIA").font(.title3.bold()).foregroundStyle(remotePrimaryText(remoteTheme.config)); Text("Phiên bản 2.0").font(.subheadline).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.7)) }
-                        Spacer()
-                    }.padding(.top, 20)
-                    
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("ÂM THANH").font(.caption).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.5))
-                        HStack { Text("Nhạc Nền").foregroundStyle(remotePrimaryText(remoteTheme.config)); Spacer(); Toggle("", isOn: $audioManager.isPlaying).tint(Color(remoteHex: remoteTheme.config.accent)) }
-                            .padding(remoteCardPadding(remoteTheme.config)).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config)).overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                    }
-                    
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("GIAO DIỆN").font(.caption).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.5))
-                        HStack(spacing: 0) {
-                            Text("Sáng").frame(maxWidth: .infinity).padding(.vertical, 10)
-                            Text("Tối").frame(maxWidth: .infinity).padding(.vertical, 10).background(remoteCardFill(remoteTheme.config), in: remoteButtonShape(remoteTheme.config))
-                            Text("Theo hệ thống").frame(maxWidth: .infinity).padding(.vertical, 10)
-                        }.font(.subheadline.bold()).foregroundStyle(remotePrimaryText(remoteTheme.config)).padding(4).background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config)).overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                    }
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("HỆ THỐNG & BẢO MẬT").font(.caption).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.5))
-                        
-                        if appState.needsUnlock {
-                            Button {
-                                showUnlock = true
-                            } label: {
-                                HStack {
-                                    Image(systemName: "lock.open.fill")
-                                    Text("Mở khoá Sandbox (Kernel)")
-                                    Spacer()
-                                    Image(systemName: "chevron.right").opacity(0.5)
-                                }
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(remotePrimaryText(remoteTheme.config))
-                                .padding(remoteCardPadding(remoteTheme.config))
-                                 .background(Color(remoteHex: remoteTheme.config.buttonColor ?? "#22c55e").opacity(0.3), in: remoteButtonShape(remoteTheme.config))
-                                 .overlay(remoteButtonShape(remoteTheme.config).stroke(Color(remoteHex: remoteTheme.config.buttonColor ?? "#22c55e"), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        Button {
-                            showDiag = true
-                        } label: {
-                            HStack {
-                                Image(systemName: "stethoscope")
-                                Text("Sandbox Diagnostics")
-                                Spacer()
-                                Image(systemName: "chevron.right").opacity(0.5)
-                            }
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(remotePrimaryText(remoteTheme.config))
-                            .padding(remoteCardPadding(remoteTheme.config))
-                            .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-                            .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            showLogs = true
-                        } label: {
-                            HStack {
-                                Image(systemName: "doc.text.magnifyingglass")
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("Nhật ký hoạt động & lỗi")
-                                    Text("\(AppLog.shared.entries.count) bản ghi gần đây")
-                                        .font(.caption2)
-                                        .foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.6))
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").opacity(0.5)
-                            }
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(remotePrimaryText(remoteTheme.config))
-                            .padding(remoteCardPadding(remoteTheme.config))
-                            .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
-                            .overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("THIẾT BỊ").font(.caption).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.5))
-                        VStack(spacing: 0) {
-                            HStack { Text("Model phần cứng").foregroundStyle(remotePrimaryText(remoteTheme.config)); Spacer(); Text(AppInfo.displayMachineName).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.7)) }.padding(remoteCardPadding(remoteTheme.config))
-                            Divider().background(remoteCardBorder(remoteTheme.config).opacity(0.35))
-                            HStack { Text("Phiên bản iOS").foregroundStyle(remotePrimaryText(remoteTheme.config)); Spacer(); Text(AppInfo.osVersion).foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.7)) }.padding(remoteCardPadding(remoteTheme.config))
-                        }.background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config)).overlay(remoteCardShape(remoteTheme.config).stroke(remoteCardBorder(remoteTheme.config), lineWidth: remoteCardBorderWidth(remoteTheme.config)))
-            .shadow(color: remoteCardShadow(remoteTheme.config).0, radius: remoteCardShadow(remoteTheme.config).1)
-                    }
-                    Spacer()
-                }.padding(.horizontal, 20)
-            }
-        }
-        .sheet(isPresented: $showDiag) { SandboxDiagnosticsView() }
-        .sheet(isPresented: $showLogs) { LogView() }
-        .sheet(isPresented: $showUnlock) { NavigationStack { UnlockView() } }
-    }
-}
-
-// MARK: - PATCH UNLOCK PROMPT
-
-struct PatchUnlockPrompt: View {
-    @ObservedObject var store: PatchProjectStore
-    @Environment(\.appLanguage) private var language
-    @State private var input: String = ""
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            VStack(spacing: 20) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 44))
-                    .foregroundStyle(.white)
-
-                Text("PATCH ĐƯỢC KHOÁ")
-                    .font(.system(size: 14, weight: .black, design: .rounded))
-                    .tracking(1.4)
-                    .foregroundStyle(.white)
-
-                Text("Nhập mật khẩu để mở khoá patch này")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .multilineTextAlignment(.center)
-
-                SecureField("Mật khẩu", text: $input)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .padding()
-                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14)
-                            .stroke(Color.white.opacity(0.3), lineWidth: 0.5)
+                self.reload()
+                guard let downloadedItem = self.cachedItem(for: patch) else {
+                    throw NSError(
+                        domain: "WorkerPatchDownload",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy Patch sau khi tải"]
                     )
-                    .foregroundStyle(.white)
-                    .disabled(store.isBusy)
-
-                if let errorKey = store.unlockErrorKey {
-                    Text(language.text(errorKey))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.red.opacity(0.9))
-                        .multilineTextAlignment(.center)
-                        .transition(.opacity)
                 }
 
-                HStack(spacing: 12) {
-                    Button {
-                        store.cancelUnlock()
-                    } label: {
-                        Text("Huỷ")
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
-                            .foregroundStyle(.white)
-                    }
-                    .disabled(store.isBusy)
-
-                    Button {
-                        store.unlock(password: input)
-                    } label: {
-                        Group {
-                            if store.isBusy {
-                                ProgressView().tint(.black)
-                            } else {
-                                Text("Mở khoá")
-                            }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-                        .foregroundStyle(.black)
-                    }
-                    .disabled(input.isEmpty || store.isBusy)
-                    .opacity(input.isEmpty ? 0.4 : 1)
-                }
-                .font(.system(size: 13, weight: .bold, design: .rounded))
+                self.isBusy = false
+                self.applyPatch(downloadedItem)
+            } catch {
+                self.isBusy = false
+                log("patch: selected download failed -- \(patch.name): \(error)")
+                self.alert = PatchStoreAlert(
+                    titleKey: "common.failed",
+                    messageKey: "patch.apply_failed"
+                )
             }
-            .padding(28)
         }
-        .presentationDetents([.medium])
-        .preferredColorScheme(.dark)
-        .onAppear { store.clearUnlockError() }
+    }
+
+    /// Re-check the Admin's live enabled list immediately before every apply.
+    /// A cached package is never sufficient authorization to activate a patch.
+    private func isWorkerPatchEnabled(_ item: PatchLibraryItem) async throws -> WorkerPatch? {
+        let filename = item.packageURL.lastPathComponent
+        let target = item.packageURL.pathExtension
+        guard ["3105", "3106"].contains(target),
+              let metadata = workerPatchesByID.values.first(where: { candidate in
+                  candidate.target == target &&
+                  item.packageURL.lastPathComponent == remoteCacheFilename(
+                      name: candidate.name,
+                      target: candidate.target
+                  )
+              }) ?? workerPatchesByID.values.first(where: { candidate in
+                  guard candidate.target == target,
+                        let remoteID = internalPatchID(for: candidate.id) else { return false }
+                  return item.id == remoteID
+              }) else {
+            log("patch: activation denied; local package has no matching Admin name: \(filename)")
+            return nil
+        }
+
+        let patches = try await workerPatchList(target: target)
+        guard let patch = patches.first(where: {
+            $0.target == target &&
+            normalizedRemotePatchName($0.name) == normalizedRemotePatchName(metadata.name)
+        }) else {
+            log("patch: activation denied; Admin has disabled or removed \(metadata.name)")
+            return nil
+        }
+
+        let data = try PatchProjectLibrary.readPackage(at: item.packageURL)
+        let actualHash = SHA256.hash(data: data)
+            .map { String(format: "%02x", $0) }.joined()
+        if let expected = patch.sha256, !expected.isEmpty,
+           actualHash.caseInsensitiveCompare(expected) != .orderedSame {
+            log("patch: activation denied; cached package hash mismatch \(filename)")
+            return nil
+        }
+        _ = try PatchPackageCodec.inspect(data)
+        return patch
+    }
+
+    private func updateLoadIssues() {
+        loadIssues = Array(Set(loadIssues)).sorted()
+    }
+
+    func reload() {
+        PatchProjectLibrary.bootstrap()
+        items = PatchProjectLibrary.load().filter {
+            isWorkerManagedPackage($0)
+        }
+        updateLoadIssues()
+    }
+
+    // MARK: - Apply & Restore (Có cập nhật nút gạt)
+
+    
+func applyPatch(_ item: PatchLibraryItem) {
+    guard !isBusy else { return }
+
+    guard let project = item.project else {
+        if item.isLocked {
+            requestUnlock(for: item)
+        } else {
+            present(.invalidProject)
+        }
+        return
+    }
+
+    isBusy = true
+    let itemID = item.id
+
+    Task { @MainActor [weak self] in
+        guard let self else { return }
+
+        do {
+            if self.isBundledLocalPackage(item) {
+                // Local bundled packages do not have a Worker/Admin record.
+                // They still require a currently validated app License.
+                try self.licenseManager.authorizeBundledPatch()
+            } else {
+                // GitHub controls the live enabled state. The existing Worker remains
+                // the License authority; no GitHub token or patch API credential is
+                // embedded in the IPA.
+                guard try await self.isWorkerPatchEnabled(item) != nil else {
+                    throw NSError(
+                        domain: "GitHubPatchAuthorization",
+                        code: 403,
+                        userInfo: [NSLocalizedDescriptionKey: "Patch chưa được bật hoặc đã bị gỡ trên Admin"]
+                    )
+                }
+                try self.licenseManager.authorizeBundledPatch()
+            }
+            _ = try await DevicePatchService.apply(
+                project: project,
+                licenseManager: self.licenseManager,
+                authorizationAlreadyValidated: true
+            )
+
+            self.activePatchIDs.insert(itemID)
+            self.isBusy = false
+
+            self.alert = PatchStoreAlert(
+                titleKey: "common.done",
+                messageKey: "patch.applied_message"
+            )
+
+        } catch let error as PatchPackageError {
+            self.isBusy = false
+            self.present(error)
+
+        } catch {
+            self.isBusy = false
+
+            log("patch: apply failed: \(error.localizedDescription)")
+
+            self.alert = PatchStoreAlert(
+                titleKey: "common.failed",
+                messageKey: "patch.apply_failed"
+            )
+        }
+    }
+}
+    func restorePatch(_ item: PatchLibraryItem) {
+        guard !isBusy else { return }
+        let itemID = item.id
+        
+        guard let receipt = DevicePatchService.latestReceipt(projectID: itemID) else {
+            activePatchIDs.remove(itemID)
+            return
+        }
+        
+        isBusy = true
+        
+        Task { @MainActor [weak self] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try DevicePatchService.restore(receipt: receipt)
+                }.value
+                
+                guard let self = self else { return }
+                self.activePatchIDs.remove(itemID)
+                self.isBusy = false
+                self.alert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.restored_message")
+            } catch let error as PatchPackageError {
+                guard let self = self else { return }
+                self.isBusy = false
+                self.present(error)
+            } catch {
+                guard let self = self else { return }
+                self.isBusy = false
+                self.present(.restoreFailed)
+            }
+        }
+    }
+
+    // MARK: - CRUD
+    func create(project: PatchProject, password: String?) {
+        runOperation(successMessageKey: "patch.created_message") {
+            let encoded = try PatchPackageCodec.encodeNew(project: project, password: password)
+            let summary = try PatchPackageCodec.inspect(encoded.data)
+            let workspace = try PatchWorkspaceService.createWorkspace(for: project)
+            var savedURL: URL?
+            do {
+                if summary.isPasswordProtected {
+                    try PatchKeyStore.store(encoded.contentKey, for: summary)
+                }
+                savedURL = try PatchProjectLibrary.save(
+                    data: encoded.data,
+                    projectName: project.name
+                )
+                try PatchProjectLibrary.markAsAuthorCopy(packageID: project.id)
+            } catch {
+                try? FileManager.default.removeItem(at: workspace)
+                if let savedURL {
+                    try? FileManager.default.removeItem(at: savedURL)
+                }
+                try? PatchKeyStore.delete(for: summary)
+                throw error
+            }
+        }
+    }
+
+    func update(project: PatchProject) {
+        guard let item = items.first(where: { $0.id == project.id }),
+              let contentKey = item.contentKey else {
+            present(.invalidProject)
+            return
+        }
+        runOperation(successMessageKey: "patch.updated_message") {
+            let original = try PatchProjectLibrary.readPackage(at: item.packageURL)
+            let updated = try PatchPackageCodec.update(
+                original,
+                project: project,
+                contentKey: contentKey,
+                schemaVersion: PatchPackageCodec.latestSchemaVersion
+            )
+            _ = try PatchProjectLibrary.save(
+                data: updated,
+                projectName: project.name,
+                existingURL: item.packageURL
+            )
+        }
+    }
+
+    func importPackage(at sourceURL: URL) {
+        guard !isBusy else { return }
+        isBusy = true
+        let hasAccess = sourceURL.startAccessingSecurityScopedResource()
+        
+        Task { @MainActor [weak self] in
+            defer {
+                if hasAccess { sourceURL.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let data = try PatchProjectLibrary.readPackage(at: sourceURL)
+                let summary = try PatchPackageCodec.inspect(data)
+                let existingURL = self?.existingPackageURL(for: summary.packageID)
+                
+                let pending = try Self.persistImportedPackage(
+                    data: data,
+                    summary: summary,
+                    existingURL: existingURL
+                )
+                
+                guard let self = self else { return }
+                if let pending {
+                    self.requestPassword(pending: pending)
+                } else {
+                    self.finishOperation(successMessageKey: "patch.imported_message")
+                }
+            } catch let error as PatchPackageError {
+                guard let self = self else { return }
+                self.failOperation(error)
+            } catch {
+                guard let self = self else { return }
+                self.failOperation(.unsupportedFormat)
+            }
+        }
+    }
+
+    @discardableResult
+    func importPackage(
+        data: Data,
+        password: String? = nil,
+        origin: PatchPackageOrigin? = nil
+    ) -> Bool {
+        guard !isBusy else { return false }
+        isBusy = true
+        
+        Task { @MainActor [weak self] in
+            do {
+                let summary = try PatchPackageCodec.inspect(data)
+                let existingURL = self?.existingPackageURL(for: summary.packageID)
+                
+                let pending = try Self.persistImportedPackage(
+                    data: data,
+                    summary: summary,
+                    existingURL: existingURL,
+                    password: password,
+                    origin: origin
+                )
+                
+                guard let self = self else { return }
+                if let pending {
+                    self.requestPassword(pending: pending)
+                } else {
+                    self.finishOperation(successMessageKey: "patch.imported_message")
+                }
+            } catch let error as PatchPackageError {
+                guard let self = self else { return }
+                self.failOperation(error)
+            } catch {
+                guard let self = self else { return }
+                self.failOperation(.unsupportedFormat)
+            }
+        }
+        return true
+    }
+
+    func presentImportError(_ error: PatchPackageError) {
+        present(error)
+    }
+
+    func importPackage(from source: PatchImportSource) {
+        switch source {
+        case .file(let url): importPackage(at: url)
+        case .remote(let url): importPackage(fromRemoteURL: url)
+        case .invalid: present(.invalidImportLink)
+        }
+    }
+
+    private func importPackage(fromRemoteURL remoteURL: URL) {
+        guard !isBusy, PatchImportRoute.validatedRemoteURL(remoteURL) != nil else {
+            if !isBusy { present(.invalidImportLink) }
+            return
+        }
+        isBusy = true
+        
+        Task { @MainActor [weak self] in
+            do {
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.timeoutIntervalForRequest = 60
+                configuration.timeoutIntervalForResource = 600
+                let session = URLSession(configuration: configuration)
+                defer { session.invalidateAndCancel() }
+
+                let (temporaryURL, response) = try await session.download(from: remoteURL)
+                defer { try? FileManager.default.removeItem(at: temporaryURL) }
+                
+                guard let response = response as? HTTPURLResponse,
+                      (200..<300).contains(response.statusCode),
+                      let finalURL = response.url,
+                      PatchImportRoute.validatedRemoteURL(finalURL) != nil else {
+                    throw PatchPackageError.remoteImportFailed
+                }
+
+                let data = try PatchProjectLibrary.readPackage(at: temporaryURL)
+                let summary = try PatchPackageCodec.inspect(data)
+                let existingURL = self?.existingPackageURL(for: summary.packageID)
+                
+                let pending = try Self.persistImportedPackage(
+                    data: data,
+                    summary: summary,
+                    existingURL: existingURL
+                )
+                
+                guard let self = self else { return }
+                if let pending {
+                    self.requestPassword(pending: pending)
+                } else {
+                    self.finishOperation(successMessageKey: "patch.imported_message")
+                }
+            } catch let error as PatchPackageError {
+                guard let self = self else { return }
+                self.failOperation(error)
+            } catch {
+                guard let self = self else { return }
+                self.failOperation(.remoteImportFailed)
+            }
+        }
+    }
+
+    // MARK: - Unlock Password
+
+    func requestUnlock(for item: PatchLibraryItem) {
+        guard item.isLocked, !isBusy else { return }
+        do {
+            let data = try PatchProjectLibrary.readPackage(at: item.packageURL)
+            pendingUnlock = PendingUnlock(
+                data: data,
+                summary: item.summary,
+                existingURL: item.packageURL,
+                origin: item.origin
+            )
+            passwordRequest = PatchPasswordRequest(
+                summary: item.summary,
+                origin: item.origin
+            )
+        } catch let error as PatchPackageError {
+            present(error)
+        } catch {
+            present(.unsupportedFormat)
+        }
+    }
+
+    func unlock(password: String) {
+        guard let pending = pendingUnlock, !isBusy else { return }
+        isBusy = true
+        unlockErrorKey = nil
+        
+        Task { @MainActor [weak self] in
+            do {
+                let decoded = try PatchPackageCodec.decode(pending.data, password: password)
+                try PatchKeyStore.store(decoded.contentKey, for: pending.summary)
+                do {
+                    try PatchProjectLibrary.installImportedPackage(
+                        data: pending.data,
+                        decoded: decoded,
+                        summary: pending.summary,
+                        existingURL: pending.existingURL,
+                        origin: pending.origin
+                    )
+                } catch {
+                    try? PatchKeyStore.delete(for: pending.summary)
+                    throw error
+                }
+                
+                guard let self = self else { return }
+                self.clearPendingUnlock()
+                self.finishOperation(successMessageKey: "patch.unlocked_message")
+            } catch let error as PatchPackageError {
+                guard let self = self else { return }
+                self.failUnlock(error)
+            } catch {
+                guard let self = self else { return }
+                self.failUnlock(.invalidPasswordOrCorruptedPackage)
+            }
+        }
+    }
+
+    func cancelUnlock() {
+        clearPendingUnlock()
+        isBusy = false
+    }
+
+    func clearUnlockError() {
+        unlockErrorKey = nil
+    }
+
+    func delete(_ item: PatchLibraryItem) {
+        do {
+            try PatchProjectLibrary.delete(item)
+            reload()
+        } catch let error as PatchPackageError {
+            present(error)
+        } catch {
+            present(.invalidProject)
+        }
+    }
+
+    func synchronizeWorkspace(projectID: UUID, reportsSuccess: Bool = false) {
+        guard let item = items.first(where: { $0.id == projectID }),
+              item.summary.schemaVersion >= 2,
+              !isBusy else { return }
+        isBusy = true
+        
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try PatchProjectLibrary.synchronizeWorkspace(item: item)
+                }.value
+                guard let self = self else { return }
+                self.finishWorkspaceSynchronization(reportsSuccess: reportsSuccess)
+            } catch let error as PatchPackageError {
+                guard let self = self else { return }
+                self.failOperation(error)
+            } catch {
+                guard let self = self else { return }
+                self.failOperation(.invalidProject)
+            }
+        }
+    }
+
+    private func finishWorkspaceSynchronization(reportsSuccess: Bool) {
+        reload()
+        isBusy = false
+        if reportsSuccess {
+            alert = PatchStoreAlert(
+                titleKey: "common.done",
+                messageKey: "patch.workspace_synced_message"
+            )
+        }
+    }
+
+    private func runOperation(
+        successMessageKey: String,
+        operation: @escaping () throws -> Void
+    ) {
+        guard !isBusy else { return }
+        isBusy = true
+        
+        Task { @MainActor [weak self] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try operation()
+                }.value
+                guard let self = self else { return }
+                self.finishOperation(successMessageKey: successMessageKey)
+            } catch let error as PatchPackageError {
+                guard let self = self else { return }
+                self.failOperation(error)
+            } catch {
+                guard let self = self else { return }
+                self.failOperation(.invalidProject)
+            }
+        }
+    }
+
+    private func requestPassword(pending: PendingUnlock) {
+        pendingUnlock = pending
+        passwordRequest = PatchPasswordRequest(
+            summary: pending.summary,
+            origin: pending.origin
+        )
+        isBusy = false
+    }
+
+    private func existingPackageURL(for packageID: UUID) -> URL? {
+        items.first(where: { $0.id == packageID })?.packageURL
+    }
+
+    private nonisolated static func persistImportedPackage(
+        data: Data,
+        summary: PatchPackageSummary,
+        existingURL: URL?,
+        password: String? = nil,
+        origin: PatchPackageOrigin? = nil
+    ) throws -> PendingUnlock? {
+        if let key = try PatchKeyStore.load(for: summary) {
+            let decoded = try PatchPackageCodec.decode(data, contentKey: key)
+            try PatchProjectLibrary.installImportedPackage(
+                data: data,
+                decoded: decoded,
+                summary: summary,
+                existingURL: existingURL,
+                origin: origin
+            )
+            return nil
+        }
+        if summary.isPasswordProtected {
+            guard let password else {
+                return PendingUnlock(
+                    data: data,
+                    summary: summary,
+                    existingURL: existingURL,
+                    origin: origin
+                )
+            }
+            let decoded = try PatchPackageCodec.decode(data, password: password)
+            try PatchKeyStore.store(decoded.contentKey, for: summary)
+            do {
+                try PatchProjectLibrary.installImportedPackage(
+                    data: data,
+                    decoded: decoded,
+                    summary: summary,
+                    existingURL: existingURL,
+                    origin: origin
+                )
+            } catch {
+                try? PatchKeyStore.delete(for: summary)
+                throw error
+            }
+            return nil
+        }
+        let decoded = try PatchPackageCodec.decode(data, password: nil)
+        try PatchProjectLibrary.installImportedPackage(
+            data: data,
+            decoded: decoded,
+            summary: summary,
+            existingURL: existingURL,
+            origin: origin
+        )
+        return nil
+    }
+
+    private func clearPendingUnlock() {
+        pendingUnlock = nil
+        passwordRequest = nil
+        unlockErrorKey = nil
+    }
+
+    private func finishOperation(successMessageKey: String) {
+        reload()
+        isBusy = false
+        alert = PatchStoreAlert(titleKey: "common.done", messageKey: successMessageKey)
+    }
+
+    private func failOperation(_ error: PatchPackageError) {
+        isBusy = false
+        present(error)
+    }
+
+    private func failUnlock(_ error: PatchPackageError) {
+        isBusy = false
+        log("patch: unlock failed key=\(error.localizationKey) argument=\(error.localizationArgument ?? "none")")
+        if case .invalidPasswordOrCorruptedPackage = error {
+            unlockErrorKey = "patch.error.wrong_password"
+        } else {
+            unlockErrorKey = error.localizationKey
+        }
+    }
+
+    private func present(_ error: PatchPackageError) {
+        log("patch: operation failed key=\(error.localizationKey) argument=\(error.localizationArgument ?? "none")")
+        alert = PatchStoreAlert(
+            titleKey: "common.failed",
+            messageKey: error.localizationKey,
+            messageArgument: error.localizationArgument
+        )
     }
 }
