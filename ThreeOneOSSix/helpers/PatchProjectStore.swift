@@ -343,6 +343,10 @@ final class PatchProjectStore: ObservableObject {
         adminPatches = availablePatches.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+
+        // Refresh the on-device cache from the authoritative GitHub manifest.
+        // Existing active packages are protected by startBackgroundPatchPrefetch().
+        startBackgroundPatchPrefetch()
         return failures
     }
 
