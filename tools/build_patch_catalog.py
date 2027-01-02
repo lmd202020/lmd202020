@@ -12,7 +12,7 @@ import plistlib
 import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "Patches"
+SOURCE = ROOT / "ThreeOneOSSix" / "Patches"
 TARGET = ROOT / "PatchCatalog.dat"
 MAGIC = b"3105PATCH\0"
 MIN_READ_SCHEMA = 1
